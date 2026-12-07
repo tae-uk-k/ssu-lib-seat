@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,7 +8,7 @@ import 'run_state.dart';
 const kGreen = Color(0xFF2E7D32);
 
 /// 앱 바탕색. 카드는 흰색이라 이 연한 회색 위에서 또렷하게 보인다.
-const kAppBg = Color(0xFFF4F5F9);
+const kAppBg = Color(0xFFF2F4F6);
 
 /// 내가 고른 좌석 색. 도면의 구역 색(파랑·금색·청록·연파랑)과 겹치지 않는 분홍 계열.
 const kPicked = Color(0xFFD81B60);
@@ -228,7 +227,7 @@ class StepCard extends StatelessWidget {
     super.key,
     required this.step,
     required this.title,
-    required this.child,
+    this.child,
     this.subtitle,
     this.done = false,
     this.trailing,
@@ -239,7 +238,7 @@ class StepCard extends StatelessWidget {
   final String? subtitle;
   final bool done;
   final Widget? trailing;
-  final Widget child;
+  final Widget? child;
 
   @override
   Widget build(BuildContext context) {
@@ -248,33 +247,30 @@ class StepCard extends StatelessWidget {
       elevation: 0,
       margin: const EdgeInsets.only(bottom: 12),
       color: Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: scheme.outlineVariant),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             CircleAvatar(
-              radius: 14,
-              backgroundColor: done ? kGreen : scheme.primary,
+              radius: 12,
+              backgroundColor: done ? const Color(0xFFE6F8F1) : scheme.primaryContainer,
               child: done
-                  ? const Icon(Icons.check, size: 16, color: Colors.white)
-                  : Text('$step', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  ? const Icon(Icons.check, size: 16, color: kGreen)
+                  : Text('$step', style: TextStyle(color: scheme.onPrimaryContainer, fontWeight: FontWeight.bold)),
             ),
             const SizedBox(width: 10),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                Text(title, style: const TextStyle(fontSize: 19, height: 1.4, fontWeight: FontWeight.bold)),
                 if (subtitle != null)
-                  Text(subtitle!, style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant)),
+                  Text(subtitle!, style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant)),
               ]),
             ),
             ?trailing,
           ]),
-          const SizedBox(height: 14),
-          child,
+          if (child != null) const SizedBox(height: 14),
+          ?child,
         ]),
       ),
     );
@@ -282,113 +278,122 @@ class StepCard extends StatelessWidget {
 }
 
 /// 도서관 홈페이지처럼 열람실을 원형 게이지로 보여 준다.
-/// 가운데 큰 숫자는 지금 이용 가능한 좌석 수, 아래 작은 숫자는 "사용 중 / 전체" 이다.
+/// 가운데는 빈 좌석 수, 아래는 전체 좌석 수다.
+
 class RoomGauge extends StatelessWidget {
-  const RoomGauge({super.key, required this.room, required this.selected, required this.onTap});
+  const RoomGauge({
+    super.key,
+    required this.room,
+    required this.selected,
+    required this.onTap,
+    this.horizontal = false,
+  });
 
   final Room room;
   final bool selected;
+  final bool horizontal;
   final VoidCallback onTap;
-
-  static const _teal = Color(0xFF1B87A9);
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final ok = room.chargeable;
-    final accent = ok ? _teal : const Color(0xFFB0B0B0);
-    final frac = (ok && room.total > 0) ? room.available / room.total : 0.0;
-    return InkWell(
+    final fraction = ok && room.total > 0 ? (room.available / room.total).clamp(0.0, 1.0) : 0.0;
+    final ring = SizedBox.square(
+      dimension: 80,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Positioned.fill(
+            child: Padding(
+              padding: const EdgeInsets.all(3),
+              child: CircularProgressIndicator(
+                value: fraction,
+                strokeWidth: 6,
+                strokeCap: StrokeCap.round,
+                backgroundColor: const Color(0xFFE5E8EB),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(10),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    ok ? '${room.available}' : '–',
+                    style: TextStyle(
+                      fontSize: 25,
+                      height: 1.12,
+                      color: ok ? scheme.primary : scheme.outline,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  Text('빈 좌석', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    final labels = Column(
+      crossAxisAlignment: horizontal ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          room.name,
+          textAlign: horizontal ? TextAlign.start : TextAlign.center,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: horizontal ? 17 : 13,
+            height: 1.3,
+            fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+            color: selected ? scheme.primary : null,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          ok ? '전체 ${room.total}석' : '이용 불가',
+          style: TextStyle(fontSize: 12, color: ok ? scheme.onSurfaceVariant : scheme.error),
+        ),
+      ],
+    );
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: ok ? '${room.name}, 전체 ${room.total}석 중 빈 좌석 ${room.available}석' : '${room.name}, 이용 불가',
+      excludeSemantics: true,
       onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          SizedBox(
-            width: 92,
-            height: 92,
-            child: CustomPaint(
-              painter: _RingPainter(
-                fraction: frac,
-                color: _teal,
-                selectedColor: selected ? scheme.primary : null,
-              ),
-              child: Center(
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text('${room.available}',
-                      style: TextStyle(fontSize: 24, height: 1.1, color: accent, fontWeight: FontWeight.w500)),
-                  Text('${room.occupied} / ${room.total}',
-                      style: TextStyle(fontSize: 11.5, height: 1.2, color: scheme.onSurfaceVariant)),
-                ]),
-              ),
-            ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: selected ? scheme.primaryContainer : const Color(0xFFF9FAFB),
+            border: Border.all(color: selected ? scheme.primary : Colors.transparent, width: 1.5),
+            borderRadius: BorderRadius.circular(12),
           ),
-          const SizedBox(height: 6),
-          Text(
-            room.name,
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 12.5,
-              height: 1.25,
-              fontWeight: selected ? FontWeight.bold : FontWeight.normal,
-              color: selected ? scheme.primary : null,
-            ),
-          ),
-          if (!ok)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text('이용 불가', style: TextStyle(fontSize: 11, color: scheme.error, fontWeight: FontWeight.bold)),
-            )
-          else if (selected)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text('선택됨', style: TextStyle(fontSize: 11, color: scheme.primary, fontWeight: FontWeight.bold)),
-            ),
-        ]),
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 5),
+          child: horizontal
+              ? Row(
+                  children: [
+                    const SizedBox(width: 10),
+                    ring,
+                    const SizedBox(width: 18),
+                    Expanded(child: labels),
+                    if (selected) Icon(Icons.check, color: scheme.primary),
+                    const SizedBox(width: 12),
+                  ],
+                )
+              : Column(mainAxisSize: MainAxisSize.min, children: [ring, const SizedBox(height: 8), labels]),
+        ),
       ),
     );
   }
-}
-
-class _RingPainter extends CustomPainter {
-  _RingPainter({required this.fraction, required this.color, this.selectedColor});
-
-  final double fraction;
-  final Color color;
-  final Color? selectedColor;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final c = size.center(Offset.zero);
-    final radius = size.width / 2 - 5;
-    final track = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 9
-      ..color = const Color(0xFFF0F0F0);
-    canvas.drawCircle(c, radius, track);
-    final rect = Rect.fromCircle(center: c, radius: radius);
-    if (fraction > 0) {
-      final arc = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 9
-        ..strokeCap = StrokeCap.butt
-        ..color = color;
-      // 12시 방향에서 시작해 반시계 방향으로 채운다.
-      canvas.drawArc(rect, -math.pi / 2, -2 * math.pi * fraction, false, arc);
-    }
-    // 안쪽 얇은 원 (선택되면 강조색)
-    final inner = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = selectedColor != null ? 3 : 1
-      ..color = selectedColor ?? color.withValues(alpha: 0.9);
-    canvas.drawCircle(c, radius - 9, inner);
-  }
-
-  @override
-  bool shouldRepaint(_RingPainter old) =>
-      old.fraction != fraction || old.color != color || old.selectedColor != selectedColor;
 }
 
 /// 좌석 상태 범례.

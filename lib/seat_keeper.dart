@@ -12,7 +12,7 @@ import 'reservation_runner.dart';
 //  - 내 좌석을 조회해서 없으면 [ReservationRunner] 로 고른 좌석 중 비어 있는 좌석을 예약한다 (우선순위 순).
 //    예약이 취소됐거나, 도서관에 들어가지 않아 배정이 풀렸거나, 이용 시간이 끝나서 좌석이 없어졌을 때도 똑같이 다시 예약한다.
 //  - 좌석이 있으면 필요할 때만 다시 본다:
-//      · 이용 중(확정)인 좌석은 끝날 때쯤 한 번 (그 전의 연장은 자동 연장 [SeatRenewer] 가 맡는다)
+//      · 이용 중인 좌석도 외출로 조기 해제될 수 있어 주기적으로 확인 (그 전의 연장은 자동 연장 [SeatRenewer] 가 맡는다)
 //      · 배정만 된 좌석은 [KeepPolicy.unconfirmedPoll] 마다, 배정확정 기한 앞뒤로는 [KeepPolicy.edgePoll] 마다 본다.
 //        기한이 지나 배정이 풀리는 순간 바로 다시 잡으려는 것이다 (그 사이에 다른 사람이 앉지 않게).
 //  - 종료 시각([SeatKeeper.endAt])이 되면 멈춘다. [SeatKeeper.cancelAtEnd] 이면 배정만 된 좌석은 취소하고 마친다 (이용 중인 좌석은 그대로 둔다).
@@ -27,7 +27,7 @@ class KeepPolicy {
     this.edgePoll = const Duration(seconds: 2),
     this.edgeGrace = const Duration(minutes: 3),
     this.assumedCheckinWindow = const Duration(minutes: 30),
-    this.confirmedPoll = const Duration(minutes: 5),
+    this.confirmedPoll = const Duration(minutes: 1),
     this.afterEnd = const Duration(seconds: 5),
     this.afterReserve = const Duration(seconds: 2),
     this.minuteLength = const Duration(minutes: 1),
@@ -50,7 +50,7 @@ class KeepPolicy {
   /// 서버가 기한을 알려 주지 않을 때, 이 좌석을 처음 본 시각에 이만큼을 더한 때를 기한으로 본다.
   final Duration assumedCheckinWindow;
 
-  /// 이용 중인 좌석의 남은 시간을 모를 때 다시 보는 간격.
+  /// 외출로 인한 조기 해제를 확인하는 최대 간격.
   final Duration confirmedPoll;
 
   /// 이용 중인 좌석은 끝나는 시각 + 이만큼 뒤에 다시 본다.
@@ -231,7 +231,7 @@ class SeatKeeper {
   /// 백그라운드 서비스 같은 실행 환경이 살아 있는지. false 면 [KeepEndReason.environmentLost] 로 끝낸다.
   final Future<bool> Function()? isEnvironmentAlive;
 
-  /// 새 좌석을 예약했을 때 불린다 (자동 연장이 새 좌석을 바로 보게 깨우려는 용도).
+  /// 서버에서 새 배정이나 이용 시작을 확인했을 때 불린다 (자동 연장이 새 좌석을 바로 보게 깨우려는 용도).
   final void Function()? onSeatChanged;
   final DateTime Function() _now;
 
@@ -362,7 +362,12 @@ class SeatKeeper {
       try {
         final mine = await session.myCharges();
         final held = mine.isEmpty ? null : mine.first;
-        if (held != null && !held.returnable) {
+        if (_stopped) return _end(KeepEndReason.stopped);
+        if (held != null &&
+            !held.returnable &&
+            held.roomId == roomId &&
+            wanted.contains(held.seatCode) &&
+            held.id == _held?.id) {
           final res = await session.cancelCharge(held.id);
           cancelled = res['success'] == true;
           onLog(cancelled
@@ -396,17 +401,22 @@ class SeatKeeper {
     _lostAt = null;
     _troubleNotified = false;
     _trouble = '';
+    final previous = _held;
     _held = held;
+    if (previous == null || previous.id != held.id || previous.returnable != held.returnable) {
+      onSeatChanged?.call();
+    }
     final now = _now();
     _firstSeen.putIfAbsent(held.id, () => now);
     if (_firstSeen.length > 20) _firstSeen.remove(_firstSeen.keys.first);
     _publish(KeepPhase.holding);
 
     if (held.returnable) {
-      // 이용 중이다. 연장은 자동 연장이 하고, 우리는 이 좌석이 끝날 때쯤 한 번 다시 본다.
+      // 외출 시작 시각은 알 수 없다. 예정 종료 전에도 실제 해제 여부를 확인한다.
       final rem = held.remainingMinutes;
       if (rem == null) return _atLeast(policy.confirmedPoll);
-      return _atLeast(policy.minuteLength * rem + policy.afterEnd);
+      final untilEnd = policy.minuteLength * rem + policy.afterEnd;
+      return _atLeast(untilEnd < policy.confirmedPoll ? untilEnd : policy.confirmedPoll);
     }
 
     // 배정만 된 좌석: 기한이 지나면 서버가 풀어 버린다. 기한 앞뒤로는 자주 보고 풀리는 순간 바로 다시 잡는다.
@@ -462,7 +472,6 @@ class SeatKeeper {
         _addRecent('${seat.code}번 좌석을 예약했어요');
         onLog('${seat.code}번 좌석을 예약했어요 (이번 실행 $_reserved번째)');
         onEvent(KeepEvent(KeepEventKind.reserved, '${seat.code}번 좌석을 예약했어요.', seatCode: seat.code, count: _reserved));
-        onSeatChanged?.call();
         return (end: null, wait: policy.afterReserve);
       case KeepingSeat():
         return (end: null, wait: policy.minWait); // 좌석이 이미 있다. 내 좌석을 다시 읽어 지켜본다

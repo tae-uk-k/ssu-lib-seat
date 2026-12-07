@@ -7,6 +7,7 @@ import 'package:lib_seat/auto_renewer.dart';
 
 /// 내 좌석. 예약 번호 900, 좌석 18번. 남은 시간(분)과 서버가 알려 주는 값을 바꿔 가며 쓴다.
 MyCharge _mine({
+  int id = 900,
   int? remaining = 20,
   bool? renewable = true,
   List<String> methods = const [],
@@ -14,7 +15,7 @@ MyCharge _mine({
   bool inUse = true,
 }) =>
     MyCharge(
-      id: 900,
+      id: id,
       seatId: 118,
       seatCode: '18',
       roomId: room,
@@ -143,6 +144,20 @@ class _Harness {
 
 void main() {
   group('연장 시점', () {
+    test('같은 좌석을 다시 배정받으면 이전 연장 대기 시간을 적용하지 않는다', () async {
+      final api = _Api(held: [
+        [_mine()],
+        [_mine(id: 901)],
+      ]);
+      final h = _Harness(api: api, stopAfterEvents: 2, policy: _fast(afterRenew: const Duration(hours: 1)));
+      try {
+        await h.run().timeout(const Duration(seconds: 2));
+        expect(api.renewCalls, 2);
+      } finally {
+        h.renewer.stop();
+      }
+    });
+
     test('남은 시간이 30분 넘으면 기다리다가, 30분 이하가 되면 연장한다', () async {
       final api = _Api(held: [
         [_mine(remaining: 95)],

@@ -444,6 +444,20 @@ void main() {
       expect(h.logs.any((l) => l.contains('갖고 있는 좌석이 없어요')), isTrue);
     });
 
+    test('빈 좌석 발견 뒤 교체 확인 중 중지하면 기존 좌석을 반납하지 않는다', () async {
+      final api = FakeApi(
+        seatScript: [room(free: {'1'})],
+        heldScript: [<MyCharge>[], [_held('7')]],
+      );
+      late final _Harness h;
+      h = _Harness(api: api, replace: true, confirm: (a, b) async {
+        h.runner.stop();
+        return true;
+      });
+      expect(await h.run(), isA<Stopped>());
+      expect(api.calls, isEmpty);
+    });
+
     test('시작할 때 한 번 묻고, 허락하면 원하는 좌석이 날 때 내 좌석을 반납한 뒤 예약한다', () async {
       final asked = <(String, int)>[];
       final api = FakeApi(

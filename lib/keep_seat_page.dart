@@ -147,6 +147,8 @@ class KeepSeatPage extends StatefulWidget {
     required this.onSave,
     this.blockedReason,
     this.autoRenewOn = false,
+    this.renewing = false,
+    this.onToggleRenew,
     this.lastResult,
   });
 
@@ -180,6 +182,8 @@ class KeepSeatPage extends StatefulWidget {
 
   /// 자동 연장이 켜져 있는지 (이용 중인 좌석을 끝나기 전에 연장한다는 안내용).
   final bool autoRenewOn;
+  final bool renewing;
+  final ValueChanged<bool>? onToggleRenew;
 
   /// 가장 최근에 끝난 좌석 유지의 결과 한 줄 (도는 중이 아닐 때 보여 준다).
   final String? lastResult;
@@ -192,6 +196,7 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
   late KeepSettings _s = widget.initial;
   List<Seat>? _seats; // 고른 열람실의 좌석 (API 순서)
   SeatLayout? _layout;
+  int _roomRequest = 0;
   bool _loadingSeats = false;
   String? _seatsError;
   bool _loadingMine = false; // "내 좌석 선택" 으로 서버에서 읽어 오는 중
@@ -216,15 +221,14 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
   }
 
   Future<void> _loadRoom(int roomId) async {
-    if (_loadingSeats) return;
+    final request = ++_roomRequest;
     setState(() {
       _loadingSeats = true;
       _seatsError = null;
     });
     try {
-      final layout = await widget.loadLayout(roomId);
-      final seats = await widget.loadSeats(roomId);
-      if (!mounted || _s.roomId != roomId) return;
+      final (layout, seats) = await (widget.loadLayout(roomId), widget.loadSeats(roomId)).wait;
+      if (!mounted || request != _roomRequest || _s.roomId != roomId) return;
       final codes = seats.map((s) => s.code).toSet();
       setState(() {
         _layout = layout;
@@ -232,9 +236,9 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
         _s = _s.copyWith(seats: _s.seats.where(codes.contains).toList());
       });
     } catch (e) {
-      if (mounted && _s.roomId == roomId) setState(() => _seatsError = '좌석을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+      if (mounted && request == _roomRequest && _s.roomId == roomId) setState(() => _seatsError = '좌석을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.');
     } finally {
-      if (mounted) setState(() => _loadingSeats = false);
+      if (mounted && request == _roomRequest) setState(() => _loadingSeats = false);
     }
   }
 
@@ -356,17 +360,82 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
 
   @override
   Widget build(BuildContext context) {
+    final running = widget.running;
+    final canStart =
+        !_loadingSeats &&
+        !_loadingMine &&
+        _seatsError == null &&
+        widget.rooms.any((r) => r.id == _s.roomId) &&
+        _s.seats.isNotEmpty &&
+        widget.blockedReason == null;
+    final renewal = _box(
+      context,
+      child: SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('자동 연장', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+        subtitle: Text(
+          !running
+              ? '이용 종료 30분 전부터 연장을 시도해요'
+              : widget.renewing
+              ? '연장 시점을 확인하고 있어요'
+              : widget.autoRenewOn
+              ? '현재 연장이 실행되지 않고 있어요'
+              : '좌석이 풀리면 다시 예약해요',
+        ),
+        value: widget.autoRenewOn,
+        onChanged: widget.onToggleRenew,
+      ),
+    );
     return Scaffold(
       appBar: AppBar(title: const Text('좌석 유지')),
+      bottomNavigationBar: !running && !widget.loggedIn
+          ? null
+          : SafeArea(
+              top: false,
+              child: Center(
+                heightFactor: 1,
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 640),
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(48, 52),
+                      backgroundColor: running ? Theme.of(context).colorScheme.error : null,
+                    ),
+                    onPressed: running
+                        ? widget.onStop
+                        : canStart
+                        ? () => widget.onStart(_s)
+                        : null,
+                    icon: Icon(running ? Icons.stop : Icons.push_pin, size: 20),
+                    label: Text(running ? '좌석 유지 중지' : '좌석 유지 시작'),
+                  ),
+                ),
+              ),
+            ),
       body: SafeArea(
         child: Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 640),
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
               children: [
-                if (!widget.loggedIn) _loginBox(context) else if (widget.running) _runningCard(context) else ..._settings(context),
+                if (running) ...[
+                  _runningCard(context),
+                  renewal,
+                  const Text('중지해도 현재 좌석은 그대로 남아요.'),
+                ] else if (!widget.loggedIn)
+                  _loginBox(context)
+                else ...[
+                  ..._settings(context),
+                  if (widget.blockedReason == null) renewal,
+                  Text(
+                    '외출이나 확정 기한 만료로 좌석이 풀리면 다시 예약해요. 자리를 비운 채 반복 예약하면 도서관 이용이 제한될 수 있어요.'.keepWords,
+                    style: TextStyle(fontSize: 13, height: 1.5, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                  ),
+                ],
               ],
             ),
           ),
@@ -374,14 +443,12 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
       ),
     );
   }
-
   Widget _box(BuildContext context, {required Widget child, EdgeInsetsGeometry? margin}) => Container(
         margin: margin ?? const EdgeInsets.only(bottom: 12),
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+          borderRadius: BorderRadius.circular(20),
         ),
         child: child,
       );
@@ -402,34 +469,19 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
 
   List<Widget> _settings(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final dim = TextStyle(fontSize: 12.5, height: 1.4, color: scheme.onSurfaceVariant);
+    final dim = TextStyle(fontSize: 14, height: 1.45, color: scheme.onSurfaceVariant);
     final now = DateTime.now();
     final end = _s.endAtFrom(now);
-    final canStart = _s.roomId != null && _s.seats.isNotEmpty && widget.blockedReason == null;
     return [
+      if (widget.lastResult != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Text(widget.lastResult!.keepWords, style: dim),
+        ),
       _box(
         context,
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Icon(Icons.push_pin_outlined, color: scheme.primary),
-            const SizedBox(width: 10),
-            const Text('좌석을 계속 갖고 있어요', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          ]),
-          const SizedBox(height: 8),
-          Text(
-              '고른 좌석을 예약해 두고, 취소되거나 배정이 풀려도 도서관 밖에서도 다시 예약해요. 내가 중지하거나 정한 종료 시각이 될 때까지 계속해요.'
-                  .keepWords,
-              style: dim),
-          if (widget.lastResult != null) ...[
-            const SizedBox(height: 8),
-            Text(widget.lastResult!.keepWords, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: scheme.onSurface)),
-          ],
-        ]),
-      ),
-      _box(
-        context,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('열람실', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+          const Text('열람실', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           if (widget.rooms.isEmpty)
             Text('열람실 목록을 아직 불러오지 못했어요.', style: dim)
@@ -438,13 +490,11 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
               for (final r in widget.rooms)
                 ChoiceChip(label: Text(r.name), selected: r.id == _s.roomId, onSelected: (_) => _pickRoom(r)),
             ]),
-          const SizedBox(height: 16),
-          const Text('좌석', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+          const Divider(height: 36),
+          const Text('좌석', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
-          Text('여러 개를 고르면 앞에 고른 좌석부터 잡아요.', style: dim),
-          const SizedBox(height: 8),
           if (_s.roomId == null)
-            Text('먼저 열람실을 골라 주세요. 지금 예약한 좌석이 있으면 아래 "내 좌석 선택"으로 바로 고를 수 있어요.'.keepWords, style: dim)
+            Text('열람실을 고르거나 지금 이용 중인 좌석을 선택하세요.'.keepWords, style: dim)
           else if (_loadingSeats && _seats == null)
             const Padding(padding: EdgeInsets.all(8), child: Center(child: CircularProgressIndicator(strokeWidth: 2.4)))
           else if (_seatsError != null)
@@ -455,7 +505,7 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
           else
             Text(
                 _s.seats.isEmpty
-                    ? '고른 좌석이 없어요.'
+                    ? '먼저 고른 좌석부터 예약해요.'
                     : [for (var i = 0; i < _s.seats.length; i++) '${i + 1}순위 ${_s.seats[i]}번'].join(' · '),
                 style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
@@ -486,7 +536,7 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
       _box(
         context,
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('끝나는 시간', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+          const Text('끝나는 시간', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 6, children: [
             ChoiceChip(
@@ -511,10 +561,10 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
           const SizedBox(height: 8),
           Text(end == null ? '내가 중지할 때까지 계속해요.' : '${clockText(end, base: now)}에 끝나요.', style: dim),
           const SizedBox(height: 4),
-          SwitchListTile(
+          if (end != null) SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('끝나면 배정만 된 좌석은 취소', style: TextStyle(fontSize: 14)),
-            subtitle: Text('이용 중인 좌석은 그대로 둬요. 끄면 배정만 된 좌석도 그대로 둬요(시간이 지나면 풀려요).'.keepWords, style: dim),
+            title: const Text('종료 시 미확정 좌석 취소', style: TextStyle(fontSize: 14)),
+            subtitle: Text('이용 중인 좌석은 유지해요.'.keepWords, style: dim),
             value: _s.cancelAtEnd,
             onChanged: (v) => _change(_s.copyWith(cancelAtEnd: v)),
           ),
@@ -525,20 +575,6 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
           padding: const EdgeInsets.only(bottom: 10),
           child: Text(widget.blockedReason!.keepWords, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: scheme.error)),
         ),
-      SizedBox(
-        height: 52,
-        child: FilledButton.icon(
-          onPressed: canStart ? () => widget.onStart(_s) : null,
-          icon: const Icon(Icons.push_pin, size: 20),
-          label: const Text('좌석 유지 시작', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-        ),
-      ),
-      const SizedBox(height: 10),
-      Text(
-          '참고: 도서관 안에서 배정확정을 하지 않으면 배정은 정해진 시간 뒤에 풀리고, 그때마다 다시 예약해요. 다른 학생이 쓰지 못하는 좌석이 될 수 있고, '
-                  '도서관 규정에 따라 이용 제한이 걸릴 수도 있으니 필요할 때만 켜 주세요.'
-              .keepWords,
-          style: dim),
     ];
   }
 
@@ -549,7 +585,7 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
     return ValueListenableBuilder<KeepStatus?>(
       valueListenable: widget.status,
       builder: (context, s, _) {
-        final dim = TextStyle(fontSize: 12.5, height: 1.4, color: scheme.onSurfaceVariant);
+        final dim = TextStyle(fontSize: 14, height: 1.45, color: scheme.onSurfaceVariant);
         final held = s?.held;
         final (IconData icon, Color color, String title) = switch (s?.phase) {
           KeepPhase.holding => (Icons.check_circle, kGreen, '좌석 유지 중'),
@@ -574,13 +610,16 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
                 const SizedBox(width: 10),
                 Expanded(child: Text(title, style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: color))),
               ]),
-              const SizedBox(height: 4),
-              row('지금 좌석', held == null ? '없어요' : _heldText(held)),
+              if (held != null) ...[
+                const SizedBox(height: 12),
+                Text(_heldText(held), style: const TextStyle(fontSize: 21, height: 1.4, fontWeight: FontWeight.bold)),
+              ],
+              const Divider(height: 28),
               if (held != null && !held.returnable && held.checkinExpiry != null)
                 row('확정 기한', clockText(held.checkinExpiry!, base: now)),
               if (held != null && held.returnable && held.remainingMinutes != null)
                 row('남은 시간', longRemaining(held.remainingMinutes!)),
-              row('다시 예약', '이번 실행에서 ${s?.reserved ?? 0}번 (좌석이 사라진 것 ${s?.lost ?? 0}번)'),
+              row('실행 기록', '배정 ${s?.reserved ?? 0}회 · 해제 ${s?.lost ?? 0}회'),
               row('끝나는 때', s?.endAt == null ? '내가 중지할 때까지' : clockText(s!.endAt!, base: now)),
               if (s?.hunt != null)
                 Padding(
@@ -604,21 +643,6 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
                 for (final line in s.recent) Padding(padding: const EdgeInsets.only(top: 3), child: Text(line, style: dim)),
               ]),
             ),
-          Text(
-              '${held != null && !held.returnable ? '배정만 된 상태예요. 도서관 안에서 배정확정을 하지 않으면 기한이 지나 풀리고, 그러면 바로 다시 예약해요. ' : ''}'
-              '앱을 끄거나 최근 앱 목록에서 밀어서 끄면 멈춰요. 멈추려면 아래 버튼을 눌러 주세요.'
-              '${widget.autoRenewOn ? ' 이용 중인 좌석은 끝나기 전에 자동으로 연장해요.' : ''}',
-              style: dim),
-          const SizedBox(height: 12),
-          SizedBox(
-            height: 52,
-            child: FilledButton.icon(
-              onPressed: widget.onStop,
-              style: FilledButton.styleFrom(backgroundColor: scheme.error),
-              icon: const Icon(Icons.stop),
-              label: const Text('좌석 유지 중지', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            ),
-          ),
         ]);
       },
     );

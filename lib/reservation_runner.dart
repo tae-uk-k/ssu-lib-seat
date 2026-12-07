@@ -311,6 +311,7 @@ class ReservationRunner {
           var skip = false;
           if (replaceExisting) {
             final plan = await _checkHeld(session, seat);
+            if (_stopped) return const Stopped();
             if (plan.end != null) return plan.end!;
             old = plan.old;
             skip = !plan.go;

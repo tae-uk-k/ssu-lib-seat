@@ -29,6 +29,7 @@ class SeatCanvas extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ranks = {for (var i = 0; i < selected.length; i++) selected[i]: i};
     return SizedBox(
       width: layout.width,
       height: layout.height,
@@ -49,7 +50,7 @@ class SeatCanvas extends StatelessWidget {
               ),
             ),
           ),
-        for (final s in layout.seats) _tile(s),
+        for (final s in layout.seats) _tile(s, ranks),
       ]),
     );
   }
@@ -80,9 +81,9 @@ class SeatCanvas extends StatelessWidget {
     );
   }
 
-  Widget _tile(LayoutSeat ls) {
-    final seat = ls.index < seats.length ? seats[ls.index] : null;
-    final order = seat == null ? -1 : selected.indexOf(seat.code);
+  Widget _tile(LayoutSeat ls, Map<String, int> ranks) {
+    final seat = ls.index >= 0 && ls.index < seats.length ? seats[ls.index] : null;
+    final order = ranks[seat?.code] ?? -1;
     final remain = seat?.remainingMinutes;
     final isMine = seat != null && mine != null && seat.code == mine;
     Color bg, bc, fg;
@@ -92,17 +93,19 @@ class SeatCanvas extends StatelessWidget {
       bc = kMineBorder;
       fg = Colors.white;
     } else if (order >= 0) {
-      bg = seat!.occupied ? kPicked.withValues(alpha: 0.78) : kPicked;
+      bg = kPicked;
       bc = kPicked;
       fg = Colors.white;
     } else if (seat != null && seat.available) {
       bg = ls.bg ?? const Color(0xFF006794);
       bc = ls.bc ?? bg;
       fg = ls.fg ?? Colors.white;
+      // 밝은 구역도 원래 배경색은 유지하고 번호의 대비만 보정한다.
+      if (fg == Colors.white && bg.computeLuminance() > 0.18) fg = const Color(0xFF101828);
     } else {
       bg = layout.disabledBg;
       bc = layout.disabledBorder;
-      fg = layout.disabledFg;
+      fg = seat != null && seat.active ? const Color(0xFF4E5968) : layout.disabledFg;
     }
     final tap = onTap;
     return Positioned(
@@ -110,61 +113,103 @@ class SeatCanvas extends StatelessWidget {
       top: ls.y,
       width: ls.w,
       height: ls.h,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
+      child: Semantics(
+        container: true,
+        excludeSemantics: true,
+        label: seat == null
+            ? null
+            : [
+                '${seat.code}번',
+                if (isMine) '내 좌석' else if (seat.available) '빈 좌석' else if (seat.occupied) '사용 중' else '이용 불가',
+                if (remain != null) '${longRemaining(remain)} 남음',
+                if (order >= 0) '${order + 1}순위',
+              ].join(', '),
+        selected: order >= 0,
+        button: tap != null && seat != null && seat.active,
         onTap: tap != null && seat != null && seat.active ? () => tap(seat) : null,
-        child: Stack(clipBehavior: Clip.none, children: [
-          Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: bg,
-                border: Border.all(color: bc),
-                borderRadius: BorderRadius.circular(ls.radius),
-              ),
-              child: remain == null
-                  ? Center(child: Text(seat?.code ?? '', style: TextStyle(fontSize: 14, color: fg, height: 1)))
-                  // 위치를 고정해서 글꼴 높이가 달라도 넘치지 않게 한다 (타일 높이는 32~36).
-                  : Stack(children: [
-                      Positioned(
-                        top: 4,
-                        left: 0,
-                        right: 0,
-                        child: Text(seat!.code, textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: fg, height: 1)),
-                      ),
-                      // 사용 중인 좌석의 남은 시간. 회색 타일 위에서도 읽히게 코드 번호보다 진하게 쓴다.
-                      Positioned(
-                        top: 18,
-                        left: 0,
-                        right: 0,
-                        child: Text(compactRemaining(remain),
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                                fontSize: 10, color: isMine || order >= 0 ? Colors.white : const Color(0xFF616161), height: 1)),
-                      ),
-                    ]),
-            ),
-          ),
-          if (order >= 0)
-            Positioned(
-              right: -5,
-              top: -7,
-              child: Container(
-                constraints: const BoxConstraints(minWidth: 18),
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                decoration: BoxDecoration(
-                  color: Colors.amber.shade700,
-                  borderRadius: BorderRadius.circular(9),
-                  border: Border.all(color: Colors.white, width: 1.5),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: tap != null && seat != null && seat.active ? () => tap(seat) : null,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: bg,
+                    border: Border.all(color: bc),
+                    borderRadius: BorderRadius.circular(ls.radius),
+                  ),
+                  child: remain == null
+                      ? Center(
+                          child: Text(
+                            seat?.code ?? '',
+                            style: TextStyle(fontSize: 14, color: fg, height: 1, fontWeight: FontWeight.w600),
+                          ),
+                        )
+                      // 위치를 고정해서 글꼴 높이가 달라도 넘치지 않게 한다 (타일 높이는 32~36).
+                      : Stack(
+                          children: [
+                            Positioned(
+                              top: 4,
+                              left: 0,
+                              right: 0,
+                              child: Text(
+                                seat!.code,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(fontSize: 13, color: fg, height: 1, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            // 사용 중인 좌석의 남은 시간. 회색 타일 위에서도 읽히게 코드 번호보다 진하게 쓴다.
+                            Positioned(
+                              top: 18,
+                              left: 0,
+                              right: 0,
+                              child: Text(
+                                compactRemaining(remain),
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: isMine || order >= 0 ? Colors.white : const Color(0xFF616161),
+                                  height: 1,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                 ),
-                child: Text('${order + 1}',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold, height: 1.2)),
               ),
-            ),
-        ]),
+              if (order >= 0)
+                Positioned(
+                  right: -5,
+                  top: -7,
+                  child: Container(
+                    constraints: const BoxConstraints(minWidth: 18),
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF333D4B),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: Colors.white, width: 1.5),
+                    ),
+                    child: Text(
+                      '${order + 1}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        height: 1.2,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
+
 }
 
 /// 메인 화면용 도면 미리보기. 도면 전체를 한눈에 보여 주고, 누르면 [onOpen] 으로 크게 연다.
@@ -241,8 +286,8 @@ class SeatMapView extends StatefulWidget {
 }
 
 class _SeatMapViewState extends State<SeatMapView> {
-  static const _minScale = 0.2;
-  static const _maxScale = 3.0;
+  static const _minScale = 0.06;
+  static const _maxScale = 5.0;
   static const _pad = 12.0;
 
   final _ctrl = TransformationController();
@@ -284,6 +329,17 @@ class _SeatMapViewState extends State<SeatMapView> {
     final dx = (v.width - b.width * s) / 2 - b.left * s;
     final dy = (v.height - b.height * s) / 2 - b.top * s;
     _ctrl.value = Matrix4.translationValues(dx, dy, 0) * Matrix4.diagonal3Values(s, s, s);
+  }
+
+  void focusSeat(String code) {
+    final index = widget.seats.indexWhere((s) => s.code == code);
+    if (index < 0) return;
+    final tile = widget.layout.seats.where((s) => s.index == index).firstOrNull;
+    if (tile == null) return;
+    final scale = math.max(1.5, _ctrl.value.getMaxScaleOnAxis());
+    final dx = _viewport.width / 2 - (tile.x + tile.w / 2) * scale;
+    final dy = _viewport.height / 2 - (tile.y + tile.h / 2) * scale;
+    _ctrl.value = Matrix4.translationValues(dx, dy, 0) * Matrix4.diagonal3Values(scale, scale, scale);
   }
 
   void _zoom(double factor) {
@@ -332,11 +388,9 @@ class _SeatMapViewState extends State<SeatMapView> {
         Positioned(
           right: 8,
           bottom: 8,
-          child: Column(children: [
+          child: Flex(direction: size.height < 180 ? Axis.horizontal : Axis.vertical, spacing: 6, children: [
             _zoomButton(Icons.add, '확대', () => _zoom(1.3)),
-            const SizedBox(height: 6),
             _zoomButton(Icons.remove, '축소', () => _zoom(1 / 1.3)),
-            const SizedBox(height: 6),
             _zoomButton(Icons.fit_screen, '전체 보기', _fit),
           ]),
         ),
@@ -389,7 +443,7 @@ class SeatMapLegend extends StatelessWidget {
 }
 
 /// 도면을 화면 가득 크게 보여 주는 페이지.
-class SeatMapPage extends StatelessWidget {
+class SeatMapPage extends StatefulWidget {
   const SeatMapPage({
     super.key,
     required this.title,
@@ -414,30 +468,113 @@ class SeatMapPage extends StatelessWidget {
   final VoidCallback? onClear;
 
   @override
+  State<SeatMapPage> createState() => _SeatMapPageState();
+}
+
+class _SeatMapPageState extends State<SeatMapPage> {
+  final _map = GlobalKey<_SeatMapViewState>();
+  final _strip = ScrollController();
+
+  @override
+  void dispose() {
+    _strip.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final selected = widget.selected;
+    final layout = widget.layout;
+    final mine = widget.mine;
+    final onClear = widget.onClear;
+    final title = widget.title;
     return Scaffold(
       appBar: AppBar(
         // 위 줄에 고른 개수, 아래 줄에 열람실 이름 (이름이 길어도 오른쪽 버튼과 겹치지 않게 줄여서 보인다).
-        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('${selected.length}개 선택', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          Text(title,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${selected.length}개 선택', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            Text(
+              title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.normal, color: Theme.of(context).colorScheme.outline)),
-        ]),
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.normal,
+                color: Theme.of(context).colorScheme.outline,
+              ),
+            ),
+          ],
+        ),
         actions: [
           if (onClear != null) TextButton(onPressed: selected.isEmpty ? null : onClear, child: const Text('모두 해제')),
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('완료')),
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(56, 38),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              onPressed: () => Navigator.pop(context),
+              child: const Text('완료'),
+            ),
+          ),
         ],
       ),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(12),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            SeatMapLegend(layout: layout, showMine: mine != null),
-            const SizedBox(height: 10),
-            Expanded(child: SeatMapView(layout: layout, seats: seats, selected: selected, mine: mine, onTap: onTap)),
-          ]),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .18),
+                child: SingleChildScrollView(
+                  child: SeatMapLegend(layout: layout, showMine: mine != null),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: SeatMapView(
+                  key: _map,
+                  layout: layout,
+                  seats: widget.seats,
+                  selected: selected,
+                  mine: mine,
+                  onTap: widget.onTap,
+                ),
+              ),
+              if (selected.isNotEmpty)
+                SizedBox(
+                  height: 64,
+                  child: Scrollbar(
+                    controller: _strip,
+                    child: ListView.separated(
+                      controller: _strip,
+                      scrollDirection: Axis.horizontal,
+                      itemCount: selected.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (context, i) => Center(
+                        child: Tooltip(
+                          message: '${selected[i]}번 위치 보기',
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: i == 0 ? Theme.of(context).colorScheme.primary : const Color(0xFF333D4B),
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                            ),
+                            onPressed: () => _map.currentState?.focusSeat(selected[i]),
+                            icon: const Icon(Icons.center_focus_strong, size: 17),
+                            label: Text('${i + 1}순위 ${selected[i]}번'),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

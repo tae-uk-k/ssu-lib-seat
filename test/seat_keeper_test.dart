@@ -222,11 +222,11 @@ void main() {
       final h = _Harness(api, wanted: ['3', '2', '1']);
       final run = h.run();
       await _until(() => api.reserveCalls == 1);
-      await _until(() => api.held != null);
+      await _until(() => h.seatChanges == 1);
       expect(api.held!.seatCode, '2'); // 3번은 사용 중이라 다음 우선순위인 2번
 
       api.held = null; // 도서관이 취소했다 (또는 다른 이유로 사라졌다)
-      await _until(() => api.reserveCalls == 2 && api.held != null);
+      await _until(() => api.reserveCalls == 2 && h.seatChanges == 2);
       expect(api.held!.seatCode, '2');
 
       h.keeper.stop();
@@ -270,17 +270,16 @@ void main() {
       expect(gap, lessThan(const Duration(milliseconds: 100)), reason: '짐작한 기한 앞뒤로 자주 보지 않았어요: $gap');
     });
 
-    test('이용 중(확정)인 좌석은 끝날 때쯤까지 다시 조회하지 않고, 끝나면 다시 예약한다', () async {
-      // 남은 30분 (시험에서 1분=10ms 라서 300ms). 그동안 내 좌석을 다시 조회하지 않는다.
-      final api = _Sim(held: _seat('5', confirmed: true, remaining: 30), window: const Duration(seconds: 30), confirmed: true, confirmedMinutes: 600);
+    test('예정 종료가 멀어도 외출로 해제된 좌석을 다시 예약한다', () async {
+      // 예정 종료는 6초 뒤다. 그 전에 사라진 배정을 확인해야 한다.
+      final api = _Sim(held: _seat('5', confirmed: true, remaining: 600), window: const Duration(seconds: 30), confirmed: true, confirmedMinutes: 600);
       final h = _Harness(api, wanted: ['5']);
       final run = h.run();
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(api.heldCalls, 1, reason: '끝나기 전에는 다시 조회하지 않는다');
+      await _until(() => h.statuses.any((s) => s.phase == KeepPhase.holding));
       expect(api.reserveCalls, 0);
 
-      api.held = null; // 이용 시간이 끝났다
-      await _until(() => api.reserveCalls == 1, ms: 2000); // 끝날 시각(300ms)이 되면 알아채고 다시 예약한다
+      api.held = null; // 외출로 조기 해제
+      await _until(() => api.reserveCalls == 1, ms: 2000);
       h.keeper.stop();
       final out = await run;
       expect(out.reserved, 1);
@@ -309,6 +308,13 @@ void main() {
       expect(api.cancelCalls, 1);
       expect(api.held, isNull);
       expect(out.reserved, 1);
+    });
+
+    test('종료 때 선택하지 않은 기존 배정은 취소하지 않는다', () async {
+      final api = _Sim(held: _seat('7', expiresIn: const Duration(seconds: 30)));
+      final h = _Harness(api, wanted: ['1'], endAt: DateTime.now().add(const Duration(milliseconds: 150)));
+      await h.run();
+      expect(api.cancelCalls, 0);
     });
 
     test('종료 시각에 이용 중인 좌석은 취소하지 않는다', () async {

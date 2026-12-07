@@ -895,7 +895,7 @@ void main() {
     await _pumpApp(tester, rig);
     expect(find.textContaining('폰'), findsNothing);
     expect(find.textContaining('이 컴퓨터에 안전하게 저장'), findsOneWidget);
-    expect(find.textContaining('컴퓨터 안에만 보관'), findsOneWidget);
+    expect(find.textContaining('어디로도 전송되지'), findsNothing);
 
     await _login(tester);
     await _pickList(tester, ['5']);
@@ -1067,6 +1067,14 @@ void main() {
     expect(hit, isNotNull);
     expect(find.text('1개 선택'), findsOneWidget);
     expect(tester.widget<TextButton>(clear).onPressed, isNotNull);
+
+    // 우선순위에서 좌석을 찾으면 가운데로 이동한다. 선택은 그대로다.
+    await tester.tap(find.byTooltip('$hit번 위치 보기'));
+    await tester.pump();
+    final center = tester.getCenter(find.byType(InteractiveViewer));
+    final labels = find.descendant(of: find.byType(SeatCanvas), matching: find.text(hit!));
+    expect((tester.getCenter(labels.first) - center).distance, lessThan(18));
+    expect(find.text('1개 선택'), findsOneWidget);
 
     await tester.tap(clear);
     await tester.pump(const Duration(milliseconds: 50));
@@ -2265,7 +2273,9 @@ void main() {
     final errorColor = Theme.of(tester.element(find.byType(Scaffold).first)).colorScheme.error;
     expect(stopButton('자동 연장 중지').style!.backgroundColor!.resolve({}), isNot(errorColor));
     expect(find.byIcon(Icons.check_circle), findsOneWidget); // 돌아가는 진행 표시 대신 완료 표시
-    expect(find.byType(CircularProgressIndicator), findsNothing);
+    // 열람실의 고정 비율 게이지와 아직 진행 중인 예약 표시를 구분한다.
+    expect(find.byWidgetPredicate((w) => w is CircularProgressIndicator && w.value == null), findsNothing);
+    expect(find.byWidgetPredicate((w) => w is CircularProgressIndicator && w.value != null), findsWidgets);
     expect(find.textContaining('5번 좌석'.keepWords), findsWidgets);
     expect(find.textContaining('이용 종료까지 1시간 40분'.keepWords), findsOneWidget);
     expect(rig.bg.stops, 0);
@@ -2367,7 +2377,7 @@ void main() {
     await openKeepSeat(tester);
 
     // 아직 아무것도 안 골랐으니 시작할 수 없다
-    expect(find.text('좌석을 계속 갖고 있어요'), findsOneWidget);
+    expect(find.text('자동 연장'), findsOneWidget);
     expect(buttonEnabled(tester, '좌석 유지 시작'), isFalse);
 
     await tester.tap(find.text('숭실스퀘어ON(2F)')); // 열람실
@@ -2402,7 +2412,15 @@ void main() {
     api.held.clear(); // 도서관이 좌석을 없앴다 (취소, 배정 풀림, 이용 시간 끝 모두 같다)
     await _settle(tester, ms: 400);
     expect(api.reservedIds, [105, 105]); // 다시 예약했다
-    expect(find.textContaining('이번 실행에서 2번'), findsOneWidget);
+    expect(find.textContaining('배정 2회 · 해제 1회'), findsOneWidget);
+    await tester.tap(find.text('자동 연장'));
+    await _settle(tester, ms: 200);
+    expect(prefs.getBool('autoRenew'), isFalse);
+    expect(find.text('좌석 유지 중'), findsOneWidget);
+    await tester.tap(find.text('자동 연장'));
+    await _settle(tester, ms: 200);
+    expect(find.text('연장 시점을 확인하고 있어요'), findsOneWidget);
+    expect(rig.bg.starts, 1);
 
     await tester.tap(find.text('좌석 유지 중지'));
     await _settle(tester, ms: 400);
@@ -2482,6 +2500,24 @@ void main() {
     expect(find.textContaining('정한 종료 시각이 돼서 멈췄어요'.keepWords), findsWidgets);
     expect(api.reserveCalls, 0);
     expect(rig.bg.stops, 1);
+  });
+
+  testWidgets('연장만 실행하다 유지로 전환해도 같은 배정을 중복 연장하거나 반납하지 않는다', (tester) async {
+    SharedPreferences.setMockInitialValues({'keep_room': 53, 'keep_sel_53': ['5']});
+    final api = FakeLibrary(held: [mine(remaining: 20)], script: [_seats()]);
+    final rig = Rig(api: api);
+    await _pumpApp(tester, rig);
+    await _login(tester);
+    await tester.tap(find.text('자동 연장만 시작'));
+    await _settle(tester, ms: 300);
+    await openKeepSeat(tester, running: true);
+    await tester.tap(find.text('좌석 유지 시작'));
+    await _settle(tester, ms: 500);
+    expect(find.text('좌석 유지 중지'), findsOneWidget);
+    expect(find.text('연장 시점을 확인하고 있어요'), findsOneWidget);
+    expect(api.calls.where((c) => !c.startsWith('arrival:')), ['renew:900']);
+    await tester.tap(find.text('좌석 유지 중지'));
+    await _settle(tester, ms: 400);
   });
 
   testWidgets('좌석 유지: 예약이 도는 중에는 시작할 수 없다고 알린다', (tester) async {

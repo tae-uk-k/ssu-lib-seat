@@ -262,8 +262,7 @@ class _MySeatPageState extends State<MySeatPage> {
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+          borderRadius: BorderRadius.circular(20),
         ),
         child: child,
       );
@@ -336,7 +335,7 @@ class _MySeatPageState extends State<MySeatPage> {
           Row(children: [
             Icon(Icons.event_seat, color: scheme.primary),
             const SizedBox(width: 10),
-            Expanded(child: Text(label, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
+            Expanded(child: Text(label, style: const TextStyle(fontSize: 20, height: 1.4, fontWeight: FontWeight.bold))),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
               decoration: BoxDecoration(

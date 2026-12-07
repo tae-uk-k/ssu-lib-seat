@@ -165,6 +165,12 @@ class RenewStatus {
   final String lastError;
 }
 
+/// 실행 모드를 바꿔도 같은 배정에 연장 요청이 중복되지 않도록 한다.
+class RenewalHistory {
+  int? _id;
+  DateTime? _at;
+}
+
 class SeatRenewer {
   SeatRenewer({
     required this.policy,
@@ -176,7 +182,9 @@ class SeatRenewer {
     this.isEnvironmentAlive,
     this.waitForSeat,
     DateTime Function()? now,
-  }) : _now = now ?? DateTime.now;
+    RenewalHistory? history,
+  }) : _now = now ?? DateTime.now,
+       _history = history ?? RenewalHistory();
 
   final RenewPolicy policy;
 
@@ -206,7 +214,7 @@ class SeatRenewer {
   int _failStreak = 0;
   String _lastFailure = '';
   MyCharge? _last;
-  DateTime? _lastRenewedAt;
+  final RenewalHistory _history;
   String _lastLogged = '';
   String _lastCheck = '';
   int _repeat = 0;
@@ -330,6 +338,10 @@ class SeatRenewer {
   /// 내 좌석을 보고 연장할지 정한다. 다음 조회까지 기다릴 시간을 돌려준다.
   Future<Duration> _tend(LibraryApi session, MyCharge held) async {
     _everHeld = true;
+    if (_last?.id != held.id) {
+      _failStreak = 0;
+      _lastFailure = '';
+    }
     _last = held;
     onStatus(_status(held));
     final rem = held.remainingMinutes;
@@ -338,7 +350,7 @@ class SeatRenewer {
 
     // 방금 연장했는데 서버 값이 아직 안 바뀌어 여전히 연장할 때처럼 보이면 바뀔 때까지 기다린다 (연장 횟수는 제한이 있다).
     // 남은 시간이 이미 늘어나 있으면 이 기다림은 필요 없다 (아래에서 연장 시각까지 쉰다).
-    final renewedAt = _lastRenewedAt;
+    final renewedAt = _history._id == held.id ? _history._at : null;
     if (renewedAt != null && (rem == null || rem <= limit)) {
       final since = _now().difference(renewedAt);
       if (since < policy.afterRenew) return _clamp(policy.afterRenew - since);
@@ -375,10 +387,14 @@ class SeatRenewer {
     }
 
     if (why == null) {
+      _history._id = held.id;
+      _history._at = _now();
+    }
+    if (_stopped) return Duration.zero;
+    if (why == null) {
       _renewed++;
       _failStreak = 0;
       _lastFailure = '';
-      _lastRenewedAt = _now();
       onLog('${held.seatCode}번 좌석을 연장했어요 (이번 실행 $_renewed번째)');
       onEvent(RenewEvent(RenewEventKind.renewed, held, '${held.seatCode}번 좌석을 연장했어요.', count: _renewed));
       onStatus(_status(held));
@@ -407,6 +423,7 @@ class SeatRenewer {
     if (roomId != null && !methods.contains('AUTO') && methods.contains('GATE')) {
       if (!await session.checkArrival(roomId, 'GATE')) return '도서관 안에 있는 것이 확인되지 않아요';
     }
+    if (_stopped) return '자동 연장을 중지했어요';
     final res = await session.renewCharge(held.id);
     if (res['success'] == true) return null;
     final msg = '${res['code'] ?? ''} ${res['message'] ?? ''}'.trim();

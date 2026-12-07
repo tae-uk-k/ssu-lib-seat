@@ -48,7 +48,17 @@ class App extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
         title: '도서관 좌석 예약',
         theme: ThemeData(
-          colorSchemeSeed: Colors.indigo,
+          colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF3182F6)).copyWith(
+            primary: const Color(0xFF1B64DA),
+            primaryContainer: const Color(0xFFE8F3FF),
+            onPrimaryContainer: const Color(0xFF1957C2),
+            onSurface: const Color(0xFF191F28),
+            onSurfaceVariant: const Color(0xFF4E5968),
+            outline: const Color(0xFF6B7684),
+            outlineVariant: const Color(0xFFE5E8EB),
+            surface: Colors.white,
+            error: const Color(0xFFD22030),
+          ),
           useMaterial3: true,
           fontFamily: 'Pretendard',
           scaffoldBackgroundColor: kAppBg,
@@ -57,12 +67,53 @@ class App extends StatelessWidget {
             surfaceTintColor: Colors.transparent,
             scrolledUnderElevation: 0,
             centerTitle: false,
-            titleTextStyle: TextStyle(fontFamily: 'Pretendard', fontSize: 19, fontWeight: FontWeight.bold, color: Color(0xFF1B1B1F)),
+            titleTextStyle: TextStyle(fontFamily: 'Pretendard', fontSize: 22, fontWeight: FontWeight.bold, color: Color(0xFF191F28)),
           ),
-          inputDecorationTheme: InputDecorationTheme(border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
+          inputDecorationTheme: InputDecorationTheme(
+            filled: true,
+            fillColor: const Color(0xFFF9FAFB),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: Color(0xFFD1D6DB)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: Color(0xFF3182F6), width: 2),
+            ),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
           filledButtonTheme: FilledButtonThemeData(
-            style: FilledButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              textStyle: const TextStyle(fontFamily: 'Pretendard', fontSize: 16, fontWeight: FontWeight.w600),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
           ),
+          outlinedButtonTheme: OutlinedButtonThemeData(
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(48, 46),
+              side: const BorderSide(color: Color(0xFFD1D6DB)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              textStyle: const TextStyle(fontFamily: 'Pretendard', fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+          ),
+          chipTheme: ChipThemeData(
+            backgroundColor: const Color(0xFFF2F4F6),
+            selectedColor: const Color(0xFFE8F3FF),
+            side: BorderSide.none,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            checkmarkColor: const Color(0xFF1B64DA),
+            labelStyle: const TextStyle(fontFamily: 'Pretendard', fontSize: 14,
+                fontWeight: FontWeight.w600, color: Color(0xFF333D4B)),
+            secondaryLabelStyle: const TextStyle(fontFamily: 'Pretendard', fontSize: 14,
+                fontWeight: FontWeight.w600, color: Color(0xFF1957C2)),
+          ),
+          switchTheme: SwitchThemeData(
+            trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+            thumbColor: const WidgetStatePropertyAll(Colors.white),
+            trackColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected)
+                ? const Color(0xFF1B64DA) : const Color(0xFFB0B8C1)),
+          ),
+          dividerTheme: const DividerThemeData(color: Color(0xFFE5E8EB), thickness: 1),
           dialogTheme: DialogThemeData(
             backgroundColor: Colors.white,
             surfaceTintColor: Colors.transparent,
@@ -118,6 +169,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   List<Seat> _seatsApi = []; // API 순서 그대로 (도면은 순번으로 좌석을 찾는다)
   List<Seat> _seats = []; // 번호순 (목록 보기, 번호 범위 선택용)
   SeatLayout? _layout; // 홈페이지 도면이 있는 열람실만
+  int _seatRequest = 0;
   bool _loadingSeats = false;
   List<String> _selected = []; // 선택한 순서 = 우선순위
 
@@ -148,6 +200,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // ---------- 좌석 유지 (메뉴의 "좌석 유지") ----------
   SeatKeeper? _keeper; // 도는 중일 때만 있다
+  final _renewHistory = RenewalHistory();
+  KeepSettings? _pendingKeep;
+  bool get _canSwitchToKeep => _phase == _Phase.running && _runner == null && _renewer != null;
+  bool _keepStopRequested = false;
   bool _keeping = false; // 시작하는 중, 도는 중, 끝나는 중 모두 true. 예약 실행과 겹치지 않게 막는 데 쓴다
   final _keepStatus = ValueNotifier<KeepStatus?>(null);
   KeepSettings _keepSettings = const KeepSettings();
@@ -372,7 +428,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (!ok) _toast('브라우저를 열지 못했어요. 주소를 직접 열어 주세요: $url');
       return;
     }
-    if (_running) {
+    if (_running || _keeping) {
       _toast('예약을 멈춘 뒤에 업데이트해 주세요.');
       return;
     }
@@ -481,36 +537,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// 열람실과 고른 좌석만 저장한다 (좌석을 누를 때마다 불리므로 가볍게 유지한다).
   Future<void> _saveSelection() async {
+    final room = _roomId;
+    if (room == null) return;
+    final selected = List<String>.of(_selected);
     final p = await SharedPreferences.getInstance();
-    if (_roomId != null) {
-      await p.setInt('roomId', _roomId!);
-      await p.setStringList('sel_$_roomId', _selected);
-    }
+    await p.setInt('roomId', room);
+    await p.setStringList('sel_$room', selected);
   }
 
   /// 자동 연장 스위치. 실행 중이면 바로 적용하고(켜면 도는 실행에 붙이고, 끄면 연장만 멈춘다),
   /// 멈춰 있을 때 켜면 지금 좌석이 있는지 보고 곧바로 지켜보기 시작한다.
-  Future<void> _setAutoRenew(bool on) async {
+  Future<void> _setAutoRenew(bool on, {bool startIfIdle = true}) async {
     if (_autoRenew == on || _phase == _Phase.starting || _phase == _Phase.stopping) return;
     setState(() => _autoRenew = on);
     _log('자동 연장을 ${on ? '켰어요' : '껐어요'}');
-    final p = await SharedPreferences.getInstance();
-    await p.setBool('autoRenew', on);
-    if (!mounted) return;
-    if (_keeping) {
-      // 좌석 유지는 시작할 때 정한 대로 돈다. 바뀐 값은 다음 좌석 유지부터 적용된다.
-      _toast('좌석 유지가 도는 중이에요. 바꾼 값은 다음에 좌석 유지를 시작할 때부터 적용돼요.');
-      return;
-    }
-    if (_phase == _Phase.running) {
+    if (_keeping || _phase == _Phase.running) {
       if (on) {
         _spawnRenewer?.call();
       } else {
         _renewer?.stop();
       }
-    } else if (on) {
+    } else if (on && startIfIdle) {
       unawaited(_startRenewIfSeat());
     }
+    final p = await SharedPreferences.getInstance();
+    await p.setBool('autoRenew', on);
   }
 
   /// 멈춰 있을 때 스위치를 켰다: 지금 좌석이 있으면 바로 연장을 지켜보기 시작한다.
@@ -566,10 +617,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     // 좌석 유지도 마찬가지다: 내놓은 좌석을 곧바로 다시 예약해 버리므로 먼저 멈춘다.
     final keeper = _keeper;
-    final pausedKeep = keeper != null;
-    if (keeper != null) {
+    _pendingKeep = null;
+    final pausedKeep = _keeping;
+    if (pausedKeep) {
+      _keepStopRequested = true;
       _keepStoppedForReturn = true;
-      keeper.stop();
+      keeper?.stop();
       _log('좌석을 내놓는 동안 다시 예약하지 않도록 좌석 유지를 멈췄어요');
     }
     final huntNote = '${pausedHunt ? ' 좌석을 노리던 예약은 멈춘 상태예요. 필요하면 다시 시작해 주세요.' : ''}'
@@ -847,6 +900,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (r.id == _roomId) return;
     await _saveSelection(); // 이전 열람실 선택 저장
     final p = await SharedPreferences.getInstance();
+    if (!mounted || _running) return;
     setState(() {
       _roomId = r.id;
       _seats = [];
@@ -854,7 +908,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _layout = null;
       _selected = p.getStringList('sel_${r.id}') ?? [];
     });
-    await p.setInt('roomId', r.id);
+    unawaited(p.setInt('roomId', r.id));
     unawaited(_loadLayout());
     await _loadSeats();
   }
@@ -871,10 +925,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _loadSeats() async {
     final id = _roomId;
-    if (id == null || !_loggedIn || _loadingSeats) return;
+    if (id == null || !_loggedIn) return;
+    final request = ++_seatRequest;
     setState(() => _loadingSeats = true);
     try {
       final apiOrder = await _api.seats(id);
+      if (!mounted || request != _seatRequest || id != _roomId || _running) return;
       final seats = _sorted(apiOrder);
       final codes = seats.map((s) => s.code).toSet();
       if (!mounted) return;
@@ -887,13 +943,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (seats.isEmpty) _toast('이 열람실에는 좌석이 없어요.');
       unawaited(_rememberMySeat());
     } on SessionException catch (e) {
+      if (!mounted || request != _seatRequest || id != _roomId) return;
       _log('좌석을 불러오지 못했어요 (로그인이 풀린 것 같아요): ${e.message}');
       _toast('좌석을 불러오지 못했어요. 다시 로그인해 보세요. (${e.message})');
     } catch (e) {
+      if (!mounted || request != _seatRequest || id != _roomId) return;
       _log('좌석을 불러오지 못했어요: $e');
       _toast('좌석을 불러오지 못했어요. 인터넷 연결을 확인해 주세요.');
     } finally {
-      if (mounted) setState(() => _loadingSeats = false);
+      if (mounted && request == _seatRequest) setState(() => _loadingSeats = false);
     }
   }
 
@@ -922,24 +980,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final layout = _layout;
     if (layout == null) return;
     Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => StatefulBuilder(
-        builder: (context, setInner) => SeatMapPage(
+      builder: (_) => ListenableBuilder(
+        listenable: _uiTick,
+        builder: (context, _) => SeatMapPage(
           title: _room?.name ?? '좌석 도면',
           layout: layout,
           seats: _seatsApi,
           selected: _selected,
           mine: _mineHere,
-          onTap: (s) {
-            _toggle(s);
-            setInner(() {});
-          },
-          // 모두 해제는 도면을 크게 연 화면에만 있다 (예약이 도는 중에는 선택을 바꿀 수 없다).
-          onClear: _running
-              ? null
-              : () {
-                  _clearAll();
-                  setInner(() {});
-                },
+          onTap: _toggle,
+          onClear: _running ? null : _clearAll,
         ),
       ),
     ));
@@ -968,7 +1018,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 예약(좌석을 골랐을 때)과 자동 연장(켜져 있을 때)을 시작한다.
   /// [renewOnly] 이면 좌석을 고른 것과 상관없이 "이미 갖고 있는 좌석의 연장"만 지켜본다.
   Future<void> _start({bool renewOnly = false}) async {
-    if (_phase != _Phase.idle) return; // 연타하거나 멈추는 중에 눌러도 한 번만 시작한다
+    if (_phase != _Phase.idle || _updating) return; // 연타하거나 멈추는 중에 눌러도 한 번만 시작한다
     if (_keeping) {
       _toast('좌석 유지가 도는 중이에요. 메뉴의 좌석 유지에서 먼저 중지해 주세요.');
       return;
@@ -1052,6 +1102,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return api;
       });
       SeatRenewer makeRenewer() => SeatRenewer(
+            history: _renewHistory,
             policy: renewPolicy,
             api: _loggedIn ? _api : null,
             login: shared.call,
@@ -1190,6 +1241,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!mounted) return;
     final hunted = huntOutcome ?? (hunt || setupError != null ? Crashed(setupError ?? '예약을 시작하지 못했어요') : null);
     await _finishRun(hunted, renewOutcome, roomName, huntAnnounced: huntAnnounced, renewAnnounced: renewAnnounced);
+    final next = _pendingKeep;
+    _pendingKeep = null;
+    if (mounted && next != null && _loggedIn && renewOutcome?.reason == RenewEndReason.stopped) {
+      await _startKeep(next);
+    }
   }
 
   void _stop() {
@@ -1242,8 +1298,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             _keepSettings = s;
             unawaited(s.save());
           },
-          blockedReason: _running ? '예약이 도는 중이라 시작할 수 없어요. 먼저 메인 화면에서 중지해 주세요.' : null,
+          blockedReason: _pendingKeep != null
+              ? '좌석 유지로 전환하고 있어요.'
+              : _running && !_canSwitchToKeep ? '예약이 도는 중이라 시작할 수 없어요. 먼저 메인 화면에서 중지해 주세요.' : null,
           autoRenewOn: _autoRenew,
+          onToggleRenew: (on) => _setAutoRenew(on, startIfIdle: false),
+          renewing: _renewer != null && !_renewer!.isStopped,
           lastResult: _keepLastResult,
         ),
       ),
@@ -1253,7 +1313,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 좌석 유지를 시작한다: 고른 좌석을 예약해 두고, 사라지면 다시 예약한다. 멈추거나 종료 시각이 될 때까지 이 함수는 끝나지 않는다.
   /// 이용 중인 좌석을 끝나기 전에 연장하는 자동 연장도 (켜져 있으면) 함께 돈다.
   Future<void> _startKeep(KeepSettings s) async {
-    if (_keeping) return;
+    if (_keeping || _updating) return;
+    if (_canSwitchToKeep) {
+      // 기존 실행이 백그라운드 서비스를 정리한 뒤 유지와 연장을 함께 시작한다.
+      _pendingKeep = s;
+      _stop();
+      return;
+    }
     if (_running) {
       _toast('예약이 도는 중이에요. 먼저 메인 화면에서 중지해 주세요.');
       return;
@@ -1277,6 +1343,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     unawaited(s.save());
     _keepStatus.value = null;
     setState(() {
+      _keepStopRequested = false;
       _keeping = true;
       _keepLastResult = null;
       _lastResult = null;
@@ -1287,6 +1354,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _lastServiceText = null;
     });
     final bg = widget.services.background;
+    String? renewalLoginError;
     KeepOutcome? outcome;
     Object? setupError;
     SeatKeeper? keeper;
@@ -1307,8 +1375,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (mounted) setState(() => _loggedIn = true);
         return api;
       });
-      if (_autoRenew) {
+      void startRenewal() {
+        if (!mounted || _keepStopRequested || _renewer != null || !_autoRenew) return;
+        _renewStatus.value = null;
         final w = SeatRenewer(
+          history: _renewHistory,
           policy: widget.services.renewPolicy,
           api: _loggedIn ? _api : null,
           login: shared.call,
@@ -1320,12 +1391,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         );
         renewer = w;
         _renewer = w;
+        setState(() {});
         renewTask = w.run().then<void>((o) {
-          if (identical(_renewer, w)) _renewer = null;
+          if (!identical(_renewer, w)) return;
+          _renewer = null;
           _log('자동 연장이 끝났어요 (${o.reason.name})');
-          if (mounted) setState(() {});
+          if (!mounted) return;
+          setState(() {});
+          if (o.reason == RenewEndReason.stopped && _autoRenew && _spawnRenewer != null) {
+            startRenewal();
+          }
+          if (o.reason == RenewEndReason.loginRejected) {
+            _keepStopRequested = true;
+            _keeper?.stop();
+            renewalLoginError = o.message;
+          }
         });
       }
+      _spawnRenewer = startRenewal;
+      startRenewal();
       final k = SeatKeeper(
         roomId: roomId,
         wanted: List<String>.of(s.seats),
@@ -1343,16 +1427,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
       keeper = k;
       _keeper = k;
-      if (!mounted) k.stop();
+      if (!mounted || _keepStopRequested) k.stop();
       outcome = await k.run();
     } catch (e) {
       setupError = e;
     } finally {
+      _spawnRenewer = null;
       keeper?.stop();
       renewer?.stop();
-      if (renewTask != null) {
+      final pendingRenewal = renewTask;
+      if (pendingRenewal != null) {
         try {
-          await renewTask.timeout(const Duration(seconds: 5));
+          await pendingRenewal.timeout(const Duration(seconds: 5));
         } catch (_) {}
       }
       _keeper = null;
@@ -1362,10 +1448,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _log('백그라운드 서비스를 정리했어요');
     }
     if (!mounted) return;
+    final rejection = renewalLoginError;
+    if (rejection != null) {
+      outcome = KeepOutcome(KeepEndReason.loginRejected, message: rejection);
+    }
     await _finishKeep(outcome, setupError);
   }
 
   void _stopKeep() {
+    _keepStopRequested = true;
+    _renewer?.stop();
     final k = _keeper;
     if (k == null) return;
     _log('좌석 유지 중지를 눌렀어요');
@@ -1509,7 +1601,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
       final x = a[i], y = b[i];
-      if (x.id != y.id || x.occupied != y.occupied || x.active != y.active || x.remainingTime != y.remainingTime) return false;
+      if (x.id != y.id || x.code != y.code || x.chargeTime != y.chargeTime || x.reservable != y.reservable ||
+          x.occupied != y.occupied || x.active != y.active || x.remainingTime != y.remainingTime) {
+        return false;
+      }
     }
     return true;
   }
@@ -1553,7 +1648,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _onRenewStatus(RenewStatus s) {
     if (!mounted) return;
     _renewStatus.value = s;
-    _setMine(s.held?.roomId, s.held?.seatCode); // 도면에서 내 좌석 색이 바뀌도록
+    if (!_keeping) _setMine(s.held?.roomId, s.held?.seatCode);
     if (s.held != null) _returnedByUser = false; // 반납한 뒤 새 좌석을 받았다면 그 좌석은 평소처럼 알린다
     final now = DateTime.now();
     _beat(now);
@@ -2131,7 +2226,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         subtitle: '${_id.text.trim()} 님으로 로그인됨',
         done: true,
         trailing: TextButton(
-          onPressed: _running
+          onPressed: _running || _keeping
               ? null
               : () => setState(() {
                     _loggedIn = false;
@@ -2139,17 +2234,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   }),
           child: const Text('변경'),
         ),
-        child: const SizedBox.shrink(),
       );
     }
     return StepCard(
       step: 1,
       title: '로그인',
-      subtitle: '도서관 홈페이지(oasis.ssu.ac.kr)와 같은 학번/비밀번호예요',
+      subtitle: '도서관 홈페이지 계정으로 로그인하세요.',
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         TextField(
           controller: _id,
           keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.next,
           autofillHints: const [AutofillHints.username],
           decoration: const InputDecoration(labelText: '학번', prefixIcon: Icon(Icons.person_outline)),
         ),
@@ -2167,9 +2262,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           controlAffinity: ListTileControlAffinity.leading,
           value: _savePw,
           onChanged: (v) => setState(() => _savePw = v ?? true),
-          title: Text(widget.services.desktop ? '이 컴퓨터에 안전하게 저장 (다음부터 자동 입력)' : '이 폰에 안전하게 저장 (다음부터 자동 입력)'),
-          subtitle: Text(widget.services.desktop ? '암호화되어 컴퓨터 안에만 보관돼요. 어디로도 전송되지 않아요.' : '암호화되어 폰 안에만 보관돼요. 어디로도 전송되지 않아요.',
-              style: const TextStyle(fontSize: 11.5)),
+          title: Text(widget.services.desktop ? '이 컴퓨터에 안전하게 저장하고 자동 로그인' : '이 폰에 안전하게 저장하고 자동 로그인'),
+
         ),
         const SizedBox(height: 4),
         FilledButton(
@@ -2193,12 +2287,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ]);
     } else {
       body = LayoutBuilder(builder: (context, box) {
-        final w = box.maxWidth / 3 - 0.01; // 한 줄에 3개
-        return Wrap(children: [
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final columns = ((box.maxWidth + 8) / (102 * scale)).floor().clamp(1, 4);
+        final w = _rooms.length == 1 ? box.maxWidth : (box.maxWidth - 8 * (columns - 1)) / columns - 0.01;
+        return Wrap(spacing: 8, runSpacing: 8, children: [
           for (final r in _rooms)
             SizedBox(
               width: w,
-              child: RoomGauge(room: r, selected: r.id == _roomId, onTap: () => _selectRoom(r)),
+              child: RoomGauge(room: r, horizontal: _rooms.length == 1, selected: r.id == _roomId, onTap: () => _selectRoom(r)),
             ),
         ]);
       });
@@ -2239,7 +2335,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // 도면이 있는 열람실: 작은 미리보기와, 크게 열어 고르는 버튼만 둔다 (범례·설명·고르기 도구는 크게 연 화면에 있다).
       body = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SeatMapPreview(layout: layout, seats: _seatsApi, selected: _selected, mine: _mineHere, onOpen: _openBigMap),
-        const SizedBox(height: 10),
+        if (_selected.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text([for (var i = 0; i < _selected.length; i++) '${i + 1}순위 ${_selected[i]}번'].join(' · '),
+              maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 15, height: 1.5, fontWeight: FontWeight.w600)),
+        ],
+        const SizedBox(height: 12),
         OutlinedButton.icon(
           onPressed: _openBigMap,
           icon: const Icon(Icons.open_in_full, size: 18),
