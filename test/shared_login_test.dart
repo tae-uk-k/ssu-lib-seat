@@ -12,6 +12,31 @@ class _Api implements LibraryApi {
 }
 
 void main() {
+  test('늦게 깨어난 연장과 좌석 유지가 서로의 새 로그인을 끊지 않는다', () async {
+    var n = 0;
+    LibraryApi latest = _Api(0);
+    final shared = SharedLogin(() async => latest = _Api(++n), reuseWithin: Duration.zero);
+    final keep = shared.forLoop(() => latest);
+    final renew = shared.forLoop(() => latest);
+    final fresh = await keep();
+    expect(await renew(), same(fresh));
+    expect(n, 1);
+    latest = _Api(99); // 화면에서 별도로 복구한 세션도 이어 쓴다.
+    expect(await keep(), same(latest));
+    expect(await renew(), same(latest));
+    expect(n, 1);
+  });
+
+  test('방금 발급된 세션 자체가 실패하면 같은 세션을 다시 주지 않는다', () async {
+    var n = 0;
+    LibraryApi latest = _Api(0);
+    final shared = SharedLogin(() async => latest = _Api(++n));
+    final recover = shared.forLoop(() => latest);
+    final first = await recover();
+    expect(await recover(), isNot(same(first)));
+    expect(n, 2);
+  });
+
   test('두 루프가 동시에 다시 로그인하려 해도 실제 로그인은 한 번만 하고 같은 결과를 나눠 쓴다', () async {
     var logins = 0;
     final gate = Completer<void>();

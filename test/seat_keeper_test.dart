@@ -35,6 +35,8 @@ class _Sim implements LibraryApi {
 
   /// 앞으로 이만큼의 내 좌석 조회는 연결 오류.
   int failHeld = 0;
+  int hiddenAfterReserve = 0;
+  bool expiredOnSeats = false;
   final reservedAt = <DateTime>[];
   final expiredAt = <DateTime>[];
 
@@ -48,6 +50,7 @@ class _Sim implements LibraryApi {
 
   @override
   Future<List<Seat>> seats(int roomId) async {
+    if (expiredOnSeats) throw SessionException('expired');
     _expire();
     return [
       for (var i = 1; i <= 12; i++)
@@ -93,6 +96,10 @@ class _Sim implements LibraryApi {
   @override
   Future<List<MyCharge>> myCharges() async {
     heldCalls++;
+    if (held != null && hiddenAfterReserve > 0) {
+      hiddenAfterReserve--;
+      return const [];
+    }
     if (failHeld > 0) {
       failHeld--;
       throw DioException.connectionError(requestOptions: RequestOptions(), reason: 'offline');
@@ -143,7 +150,6 @@ KeepPolicy _fast({
       edgeGrace: edgeGrace,
       assumedCheckinWindow: assumed,
       confirmedPoll: confirmedPoll,
-      afterEnd: const Duration(milliseconds: 2),
       afterReserve: const Duration(milliseconds: 2),
       minuteLength: const Duration(milliseconds: 10),
       minWait: const Duration(milliseconds: 2),
@@ -217,6 +223,80 @@ Future<void> _until(bool Function() test, {int ms = 3000}) async {
 
 void main() {
   group('좌석 잡기와 다시 잡기', () {
+    for (final inside in [true, false]) {
+      for (final taken in [true, false]) {
+        for (final confirmedAgain in [true, false]) {
+          test('반복 만료 후 복구 (관내 $inside, 1순위 선점 $taken, 재배정 확정 $confirmedAgain)', () async {
+            final api = _Sim(
+              held: _seat('5', confirmed: inside, remaining: 0, expiresIn: const Duration(seconds: 30)),
+              confirmed: confirmedAgain,
+              window: const Duration(seconds: 30),
+            );
+            final h = _Harness(api, wanted: ['5', '7']);
+            final run = h.run();
+            try {
+              await _until(() => h.seatChanges == 1);
+              expect(api.reserveCalls, 0);
+              if (taken) api.busy.add('5');
+              api.held = null;
+              await _until(() => h.seatChanges == 2);
+              expect(api.held!.seatCode, taken ? '7' : '5');
+              expect(api.held!.returnable, confirmedAgain);
+              api.busy.clear();
+              api.held = null;
+              await _until(() => h.seatChanges == 3);
+              expect(api.held!.seatCode, '5');
+              expect(api.reserveCalls, 2);
+              expect(api.cancelCalls, 0);
+            } finally {
+              h.keeper.stop();
+              await run;
+            }
+          });
+        }
+      }
+    }
+
+    test('관내 만료 직전에는 분 단위 표시가 바뀌지 않아도 해제를 빠르게 감지한다', () async {
+      final api = _Sim(held: _seat('5', confirmed: true, remaining: 1), confirmed: true);
+      final keeper = SeatKeeper(
+        roomId: 53, wanted: ['5'], api: api, login: () async => api,
+        runPolicy: RunPolicy(interval: const Duration(milliseconds: 5)),
+        policy: const KeepPolicy(edgePoll: Duration(milliseconds: 5), minWait: Duration(milliseconds: 2)),
+        onLog: (_) {}, onStatus: (_) {}, onEvent: (_) {},
+      );
+      final run = keeper.run();
+      try {
+        await _until(() => api.heldCalls >= 2, ms: 500);
+        expect(api.reserveCalls, 0);
+        api.held = null;
+        await _until(() => api.reserveCalls == 1, ms: 500);
+        expect(api.held!.seatCode, '5');
+        expect(api.cancelCalls, 0);
+      } finally {
+        keeper.stop();
+        await run;
+      }
+    });
+
+    test('연장이 성공해 남은 시간이 늘어나면 빠른 조회를 끝낸다', () async {
+      final api = _Sim(held: _seat('5', confirmed: true, remaining: 1));
+      final h = _Harness(api, policy: _fast(confirmedPoll: const Duration(seconds: 5)));
+      final run = h.run();
+      try {
+        await _until(() => api.heldCalls >= 2);
+        api.held = _seat('5', confirmed: true, remaining: 240);
+        await _until(() => h.statuses.last.held?.remainingMinutes == 240);
+        final count = api.heldCalls;
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(api.heldCalls, count);
+        expect(api.reserveCalls, 0);
+      } finally {
+        h.keeper.stop();
+        await run;
+      }
+    });
+
     test('좌석이 없으면 우선순위가 높은 빈 좌석을 예약하고, 좌석이 사라지면 다시 예약한다', () async {
       final api = _Sim(window: const Duration(seconds: 30), busy: {'3'});
       final h = _Harness(api, wanted: ['3', '2', '1']);
@@ -404,6 +484,35 @@ void main() {
       expect(h.logs.any((l) => l.contains('서버 연결이 돌아왔어요')), isTrue);
     });
 
+    test('예약 직후 내 좌석 반영이 늦어도 해제로 잘못 기록하지 않는다', () async {
+      final api = _Sim(confirmed: true)..hiddenAfterReserve = 2;
+      final h = _Harness(api);
+      final run = h.run();
+      try {
+        await _until(() => h.seatChanges == 1);
+        expect(api.reserveCalls, 1);
+        expect(h.events.where((e) => e.kind == KeepEventKind.lost), isEmpty);
+      } finally {
+        h.keeper.stop();
+        await run;
+      }
+    });
+
+    test('예약 중 갱신한 로그인으로 배정 확인까지 이어간다', () async {
+      final old = _Sim()..expiredOnSeats = true;
+      final fresh = _Sim(confirmed: true);
+      final h = _Harness(fresh, initialApi: old, logins: [fresh]);
+      final run = h.run();
+      try {
+        await _until(() => h.seatChanges == 1);
+        expect(h.loginCalls, 1);
+        expect(fresh.reserveCalls, 1);
+      } finally {
+        h.keeper.stop();
+        await run;
+      }
+    });
+
     test('예약 응답만 끊기고 실제로는 배정됐으면, 또 예약하지 않고 그 좌석을 지켜본다', () async {
       final api = _Sim(window: const Duration(seconds: 30))..dropResponseNext = 1;
       final h = _Harness(api);
@@ -446,6 +555,19 @@ void main() {
       expect(out.reason, KeepEndReason.loginRejected);
       expect(out.message, contains('비밀번호'));
       expect(h.loginCalls, 1);
+    });
+
+    test('재로그인 통신이 실패해도 연속 로그인하지 않고 기존 연결부터 확인한다', () async {
+      final api = _Sim(confirmed: true);
+      final h = _Harness(api, initialApi: _ExpiresOnce(api), logins: [ApiException('일시 장애'), api]);
+      final run = h.run();
+      try {
+        await _until(() => h.seatChanges == 1);
+        expect(h.loginCalls, 1);
+      } finally {
+        h.keeper.stop();
+        await run;
+      }
     });
 
     test('세션이 풀리면 다시 로그인하고 이어서 한다', () async {

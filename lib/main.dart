@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 
-import 'package:dio/dio.dart' show DioException;
+import 'package:dio/dio.dart' show CancelToken, DioException;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
@@ -158,6 +158,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   late LibraryApi _api = widget.services.newApi();
   bool _loggedIn = false;
+  int _accountGeneration = 0;
+  Future<LibraryApi>? _refreshingLogin;
   bool _loggingIn = false;
   bool _savePw = true;
 
@@ -169,7 +171,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   List<Seat> _seatsApi = []; // API 순서 그대로 (도면은 순번으로 좌석을 찾는다)
   List<Seat> _seats = []; // 번호순 (목록 보기, 번호 범위 선택용)
   SeatLayout? _layout; // 홈페이지 도면이 있는 열람실만
+  int _roomChoice = 0;
   int _seatRequest = 0;
+  bool _seatsStale = false;
   bool _loadingSeats = false;
   List<String> _selected = []; // 선택한 순서 = 우선순위
 
@@ -248,8 +252,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return m != null && m.roomId != null && m.roomId == _roomId ? m.code : null;
   }
 
+  int _mineRevision = 0;
+
   /// 갖고 있는 좌석을 기억한다 ([code] 가 null 이면 좌석이 없다). 바뀐 때만 화면을 다시 그린다.
   void _setMine(int? roomId, String? code) {
+    _mineRevision++; // 같은 값으로 반납을 확인해도 이전 조회 응답은 무효다.
     final next = code == null ? null : (roomId: roomId, code: code);
     if (_mine == next) return;
     if (mounted) {
@@ -284,7 +291,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await widget.services.background.init();
     await widget.services.notifier.init();
     await _restore();
+    if (!mounted) return;
     _keepSettings = await KeepSettings.load();
+    if (!mounted) return;
     unawaited(_autoLogin());
     unawaited(_loadLayout());
     unawaited(_loadRooms());
@@ -483,7 +492,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _loadLayout() async {
     final id = _roomId;
-    final layout = id == null ? null : await widget.services.layoutFor(id);
+    SeatLayout? layout;
+    try {
+      layout = id == null ? null : await widget.services.layoutFor(id);
+    } catch (e) {
+      _log('도면을 읽지 못해 좌석 번호 목록을 사용해요: $e');
+    }
     if (mounted && id == _roomId) setState(() => _layout = layout);
   }
 
@@ -519,6 +533,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       context: context,
       barrierDismissible: false,
       builder: (c) => AlertDialog(
+        scrollable: true,
         title: Text('${held.seatCode}번 좌석을 반납하고 바꿀까요?'),
         content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('지금 $what $where 좌석이 있어요. $inList'.keepWords),
@@ -588,11 +603,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   /// 저장된 계정으로 새로 로그인한 API 를 돌려주고 화면이 쓰는 API 로 바꾼다. 거절되면 [LoginException].
-  Future<LibraryApi> _relogin() async {
-    final api = widget.services.newApi();
-    await api.login(_id.text.trim(), _pw.text);
-    _api = api;
-    return api;
+  Future<LibraryApi> _relogin() => _refreshLogin(_id.text.trim(), _pw.text);
+
+  // 화면과 예약·연장 작업이 동시에 실패해도 같은 로그인 요청을 기다린다.
+  Future<LibraryApi> _refreshLogin(String uid, String pw) {
+    final generation = _accountGeneration;
+    return _refreshingLogin ??= () async {
+      try {
+        final api = widget.services.newApi();
+        await api.login(uid, pw);
+        if (!mounted || generation != _accountGeneration) throw SessionException('계정이 변경됐어요.');
+        _api = api;
+        if (!_loggedIn) setState(() => _loggedIn = true);
+        return api;
+      } finally {
+        if (generation == _accountGeneration) _refreshingLogin = null;
+      }
+    }();
+  }
+
+  void _invalidateAccountRequests() {
+    _accountGeneration++;
+    _mineRevision++;
+    _refreshingLogin = null;
+    _seatRequest++;
+    _loadingSeats = false;
+    _seatsStale = false;
+    _seats = [];
+    _seatsApi = [];
+    _mine = null;
   }
 
   bool get _hasAccount => _id.text.trim().isNotEmpty && _pw.text.isNotEmpty;
@@ -600,19 +639,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 내 좌석 화면의 "반납하기"(이용 시작 전이면 "배정 취소"). 성공하면 null, 실패하면 화면에 보일 이유를 돌려준다.
   /// 반납은 되돌릴 수 없으므로 화면에서 확인을 받은 뒤에만 불린다. 도는 자동 연장은 좌석이 없어진 것을 바로 알아채고 끝난다.
   Future<String?> _returnSeat(MyCharge c) async {
-    var target = c;
-    var inUse = target.returnable;
+    var inUse = c.returnable;
     var what = inUse ? '반납' : '배정 취소';
     final label = '${c.roomName.isEmpty ? '' : '${c.roomName} '}${c.seatCode}번 좌석';
-    Future<Map<String, dynamic>> call(LibraryApi api) => inUse ? api.returnCharge(target.id) : api.cancelCharge(target.id);
+    final generation = _accountGeneration;
+    Future<Map<String, dynamic>> call() => inUse ? _api.returnCharge(c.id) : _api.cancelCharge(c.id);
+
+    // 확인 창에 나온 배정만 처리한다. 같은 자리라도 새로 배정됐다면 다시 확인받는다.
+    Future<bool> stillHeld({required bool allowLogin}) async {
+      try {
+        final list = await (allowLogin ? _loadMine() : _api.myCharges());
+        if (!mounted || generation != _accountGeneration) return false;
+        final current = list.where((x) => x.id == c.id && x.roomId == c.roomId && x.seatCode == c.seatCode).firstOrNull;
+        if (current == null) return false;
+        if (current.returnable != inUse) {
+          inUse = current.returnable;
+          what = inUse ? '반납' : '배정 취소';
+          _log('$label 은 그사이 상태가 바뀌어 $what 으로 처리해요');
+        }
+        return true;
+      } on LoginException {
+        rethrow;
+      } catch (e) {
+        _log('$what 전 배정 확인 실패: $e');
+        return false;
+      }
+    }
 
     // 빈 좌석을 노리는 예약이 도는 중이면 먼저 멈춘다. 안 그러면 방금 내놓은 좌석이 비는 순간(또는 원하는 다른 좌석) 곧바로 다시 잡아서
     // "취소해도 다시 배정된다"로 보인다. 자동 연장은 그대로 둔다 (내놓기가 거절돼 좌석이 남으면 계속 연장해야 한다).
     final hunter = _runner;
-    final pausedHunt = hunter != null;
-    if (hunter != null) {
+    final pausedHunt = hunter != null || (_phase == _Phase.starting && _huntRun);
+    if (pausedHunt) {
       _huntStoppedAlone = true;
-      hunter.stop();
+      hunter?.stop();
       _log('좌석을 내놓는 동안 다시 잡지 않도록 좌석을 노리는 예약을 멈췄어요');
     }
     // 좌석 유지도 마찬가지다: 내놓은 좌석을 곧바로 다시 예약해 버리므로 먼저 멈춘다.
@@ -630,19 +690,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     _log('$label $what 요청');
     try {
-      // 화면에 보이던 상태는 오래됐을 수 있다 (그사이 이용이 시작돼 반납해야 하는 좌석이 됐거나, 이미 사라졌을 수 있다).
-      // 지금 상태를 다시 읽어 그에 맞는 요청을 보낸다. 읽지 못하면 화면에 보이던 대로 보낸다.
-      target = await _freshCharge(c);
-      if (target.returnable != c.returnable) {
-        inUse = target.returnable;
-        what = inUse ? '반납' : '배정 취소';
-        _log('$label 은 그사이 상태가 바뀌어 $what 으로 처리해요');
-      }
-      var res = await call(_api);
-      if (res['code'] == 'error.authentication.needLogin' && _hasAccount) {
+      final refresh = '기존 배정을 확인하지 못해 요청을 중지했어요. 새로고침한 뒤 다시 선택해 주세요.$huntNote';
+      if (!await stillHeld(allowLogin: true)) return refresh;
+      var res = await call();
+      if (res['code'] == 'error.authentication.needLogin' && _hasAccount && generation == _accountGeneration) {
         _log('$what 중 로그인이 풀려 다시 로그인해요');
-        res = await call(await _relogin());
+        await _relogin();
+        if (!await stillHeld(allowLogin: false)) return refresh;
+        res = await call();
       }
+      if (!mounted || generation != _accountGeneration) return '계정이 바뀌었어요. 내 좌석을 다시 확인해 주세요.';
       if (res['success'] == true) {
         _log('$label $what 완료');
         _returnedByUser = true;
@@ -664,21 +721,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  /// 반납·취소 직전에 서버에서 이 좌석의 지금 상태를 다시 읽는다. 읽지 못하거나 목록에 없으면 화면에 보이던 값을 그대로 쓴다
-  /// (없어졌어도 요청은 보내고, 서버가 알려 주는 이유를 그대로 보여 준다).
-  Future<MyCharge> _freshCharge(MyCharge c) async {
-    try {
-      final list = await _loadMine();
-      for (final x in list) {
-        if (x.id == c.id) return x;
-      }
-      for (final x in list) {
-        if (x.roomId == c.roomId && x.seatCode == c.seatCode) return x; // 예약 번호가 바뀐 같은 좌석
-      }
-    } catch (_) {}
-    return c;
-  }
-
   /// 화면에 덧붙일 짧은 오류 설명 (어디서 막혔는지 알 수 있게).
   String _briefError(Object e) {
     final s = e is DioException ? (e.message ?? e.type.name) : (e is ApiException ? e.message : '$e');
@@ -686,17 +728,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return one.length > 80 ? '${one.substring(0, 80)}…' : one;
   }
 
-  /// 내 좌석 화면이 서버에서 내 좌석을 읽어 올 때 쓴다. 로그인이 풀렸으면 저장된 계정으로 한 번 다시 로그인한다.
+  /// 내 좌석이 없는 것은 정상 응답이다. 조회 자체가 실패했을 때만 복구한다.
   Future<List<MyCharge>> _loadMine() async {
     try {
-      final list = await _api.myCharges();
-      _log('내 좌석을 조회했어요 (${list.length}개)');
-      return list;
-    } on SessionException catch (e) {
-      if (!_hasAccount) rethrow;
-      _log('내 좌석 조회 중 로그인이 풀려 다시 로그인해요 (${e.message})');
-      final api = await _relogin(); // 거절되면 LoginException 이 화면에 안내된다
-      final list = await api.myCharges();
+      final revision = ++_mineRevision;
+      final list = await _readWithLogin('내 좌석', (api) => api.myCharges());
+      if (mounted && _loggedIn && !_running && !_keeping && revision == _mineRevision) {
+        final first = list.firstOrNull;
+        _setMine(first?.roomId, first?.seatCode);
+      }
       _log('내 좌석을 조회했어요 (${list.length}개)');
       return list;
     } catch (e) {
@@ -748,11 +788,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (fromMenu) Navigator.pop(context); // 메뉴를 닫는다
     Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => ListenableBuilder(
-        listenable: Listenable.merge([_uiTick, _renewStatus]),
+        listenable: Listenable.merge([_uiTick, _renewStatus, _keepStatus]),
         builder: (context, _) => MySeatPage(
           loggedIn: _loggedIn,
           load: _loadMine,
           view: _renewView(),
+          keepStatus: _keepStatus.value,
           onToggle: _setAutoRenew,
           onStart: () => _start(renewOnly: true),
           onLogin: _login,
@@ -765,12 +806,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// 계정과 확인 간격. 계정은 기기 암호화 저장소에 쓰므로 좌석을 누를 때마다 쓰지 않는다.
   Future<void> _saveAccount() async {
+    final uid = _id.text.trim();
+    final password = _savePw ? _pw.text : null;
     final p = await SharedPreferences.getInstance();
     await p.setString('interval', _interval.text.trim());
     final store = widget.services.secure;
-    await store.write('id', _id.text.trim());
-    if (_savePw) {
-      await store.write('pw', _pw.text);
+    await store.write('id', uid);
+    if (password != null) {
+      await store.write('pw', password);
     } else {
       await store.delete('pw');
     }
@@ -836,13 +879,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (!auto) _toast('학번과 비밀번호를 입력해 주세요.');
       return;
     }
+    _invalidateAccountRequests();
+    final uid = _id.text.trim();
+    final pw = _pw.text;
+    bool current() => mounted && uid == _id.text.trim() && pw == _pw.text;
     setState(() => _loggingIn = true);
     _log(auto ? '저장된 계정으로 자동 로그인을 시도해요' : '로그인을 시도해요');
     try {
       final api = widget.services.newApi();
-      await api.login(_id.text.trim(), _pw.text);
+      await api.login(uid, pw);
+      if (!current()) return;
       _api = api;
-      if (!mounted) return;
       setState(() => _loggedIn = true);
       _log('로그인했어요');
       if (!auto) {
@@ -852,6 +899,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       await _loadSeats();
     } on LoginException catch (e) {
+      if (!current()) return;
       _log('로그인이 거절됐어요: ${e.message}');
       if (auto) {
         await widget.services.secure.write(_autoLoginBlocked, '1');
@@ -860,9 +908,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         await _loginFailedDialog(e);
       }
     } on ApiException catch (e) {
+      if (!current()) return;
       _log('로그인 중 서버 오류: ${e.message}');
       if (!auto) _toast('도서관 서버가 지금 제대로 응답하지 않아요. 잠시 뒤 다시 시도해 주세요. (${e.message})');
     } catch (e) {
+      if (!current()) return;
       _log('로그인 중 오류: $e');
       if (!auto) _toast('네트워크 오류가 발생했어요. 인터넷 연결을 확인해 주세요.');
     } finally {
@@ -881,7 +931,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       final rooms = await _api.rooms();
       if (!mounted) return;
-      setState(() => _rooms = rooms);
+      setState(() {
+        if (rooms.isEmpty) {
+          _roomsError = '열람실 목록이 비어 있어요.';
+        } else {
+          _rooms = rooms;
+        }
+      });
       _log('열람실 ${rooms.length}곳을 불러왔어요');
     } catch (e) {
       _log('열람실 목록을 불러오지 못했어요: $e');
@@ -897,12 +953,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await _dialog('지금은 이용할 수 없어요', r.message ?? '이 열람실은 현재 예약할 수 없어요.');
       return;
     }
+    final choice = ++_roomChoice;
     if (r.id == _roomId) return;
     await _saveSelection(); // 이전 열람실 선택 저장
     final p = await SharedPreferences.getInstance();
-    if (!mounted || _running) return;
+    if (!mounted || _running || choice != _roomChoice) return;
     setState(() {
       _roomId = r.id;
+      _seatsStale = false;
       _seats = [];
       _seatsApi = [];
       _layout = null;
@@ -929,27 +987,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final request = ++_seatRequest;
     setState(() => _loadingSeats = true);
     try {
-      final apiOrder = await _api.seats(id);
+      final apiOrder = await _loadSeatsFor(id, current: () => request == _seatRequest && id == _roomId);
       if (!mounted || request != _seatRequest || id != _roomId || _running) return;
       final seats = _sorted(apiOrder);
-      final codes = seats.map((s) => s.code).toSet();
+      final codes = seats.where((s) => s.active).map((s) => s.code).toSet();
+      final previousCount = _selected.length;
       if (!mounted) return;
       setState(() {
+        _seatsStale = false;
         _seatsApi = apiOrder;
         _seats = seats;
-        _selected = _selected.where(codes.contains).toList();
+        _selected = _selected.where(codes.contains).toSet().toList();
       });
+      if (_selected.length != previousCount) unawaited(_saveSelection());
       _log('${_room?.name ?? '열람실'} 좌석 ${seats.length}개를 불러왔어요');
-      if (seats.isEmpty) _toast('이 열람실에는 좌석이 없어요.');
-      unawaited(_rememberMySeat());
+      unawaited(_rememberMySeat(request));
     } on SessionException catch (e) {
       if (!mounted || request != _seatRequest || id != _roomId) return;
+      _seatsStale = true;
       _log('좌석을 불러오지 못했어요 (로그인이 풀린 것 같아요): ${e.message}');
       _toast('좌석을 불러오지 못했어요. 다시 로그인해 보세요. (${e.message})');
     } catch (e) {
       if (!mounted || request != _seatRequest || id != _roomId) return;
+      _seatsStale = true;
       _log('좌석을 불러오지 못했어요: $e');
-      _toast('좌석을 불러오지 못했어요. 인터넷 연결을 확인해 주세요.');
+      _toast('좌석을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.');
     } finally {
       if (mounted && request == _seatRequest) setState(() => _loadingSeats = false);
     }
@@ -957,18 +1019,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// 좌석 목록을 불러올 때 내 좌석도 한 번 읽어 와서 도면에 색으로 보인다 (읽기만 한다).
   /// 도는 중에는 예약·연장 루프가 알려 주므로 건너뛴다. 실패해도 조용히 넘어간다 (도면 색만 안 보일 뿐이다).
-  Future<void> _rememberMySeat() async {
-    if (_running || !_loggedIn) return;
+  Future<void> _rememberMySeat(int request) async {
+    if (_running || _keeping || !_loggedIn) return;
     try {
+      final revision = ++_mineRevision;
       final mine = await _api.myCharges();
-      if (!mounted || _running) return;
+      if (!mounted || _running || _keeping || !_loggedIn || request != _seatRequest || revision != _mineRevision) return;
       final first = mine.isEmpty ? null : mine.first;
       _setMine(first?.roomId, first?.seatCode);
     } catch (_) {}
   }
 
   void _toggle(Seat s) {
-    if (_running) return;
+    if (_running || !s.active) return;
     setState(() {
       if (!_selected.remove(s.code)) _selected.add(s.code);
     });
@@ -988,7 +1051,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           seats: _seatsApi,
           selected: _selected,
           mine: _mineHere,
-          onTap: _toggle,
+          onTap: _running ? null : _toggle,
           onClear: _running ? null : _clearAll,
         ),
       ),
@@ -1018,7 +1081,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 예약(좌석을 골랐을 때)과 자동 연장(켜져 있을 때)을 시작한다.
   /// [renewOnly] 이면 좌석을 고른 것과 상관없이 "이미 갖고 있는 좌석의 연장"만 지켜본다.
   Future<void> _start({bool renewOnly = false}) async {
-    if (_phase != _Phase.idle || _updating) return; // 연타하거나 멈추는 중에 눌러도 한 번만 시작한다
+    if (_phase != _Phase.idle || _updating || _loggingIn) return;
     if (_keeping) {
       _toast('좌석 유지가 도는 중이에요. 메뉴의 좌석 유지에서 먼저 중지해 주세요.');
       return;
@@ -1033,6 +1096,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       if (!hunt && !_autoRenew) {
         _toast('예약할 좌석을 하나 이상 선택해 주세요.');
+        return;
+      }
+      if (hunt && !_room!.chargeable) {
+        await _dialog('지금은 이용할 수 없어요', _room!.message ?? '이 열람실은 현재 예약할 수 없어요.');
         return;
       }
     }
@@ -1094,18 +1161,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           : '자동 연장 꺼짐');
       if (!_batteryOk) _log('배터리 제한이 켜져 있어요. 화면을 오래 끄면 멈출 수 있으니 메뉴에서 풀어 주세요.');
       // 예약 루프와 연장 루프가 같은 로그인을 나눠 쓴다 (서로의 로그인을 끊지 않게).
-      final shared = SharedLogin(() async {
-        final api = widget.services.newApi();
-        await api.login(uid, pw);
-        _api = api;
-        if (mounted) setState(() => _loggedIn = true);
-        return api;
-      });
+      final shared = SharedLogin(() => _refreshLogin(uid, pw));
       SeatRenewer makeRenewer() => SeatRenewer(
             history: _renewHistory,
             policy: renewPolicy,
             api: _loggedIn ? _api : null,
-            login: shared.call,
+            login: shared.forLoop(() => _loggedIn ? _api : null),
             onLog: _log,
             onStatus: _onRenewStatus,
             onEvent: _onRenewEvent,
@@ -1119,7 +1180,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               wanted: wanted,
               policy: widget.services.policyFor(interval),
               api: _loggedIn ? _api : null,
-              login: shared.call,
+              login: shared.forLoop(() => _loggedIn ? _api : null),
               onLog: _log,
               onStatus: (s) => _onRunStatus(s, roomName),
               isEnvironmentAlive: serviceUp ? bg.isAlive : null,
@@ -1207,6 +1268,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
 
       final hunter = runner;
+      // 서비스 준비 중에 사용자가 좌석을 내놓았다면 첫 조회 전부터 탐색을 중단한다.
+      if (_huntStoppedAlone) hunter?.stop();
       _runner = hunter;
       _renewer = renewer;
       if (!mounted) {
@@ -1267,13 +1330,45 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // ---------- 좌석 유지 ----------
 
-  /// 좌석 유지 화면에서 열람실의 좌석을 읽어 온다 (API 순서 그대로). 로그인이 풀렸으면 저장된 계정으로 한 번 다시 로그인한다.
-  Future<List<Seat>> _loadSeatsFor(int roomId) async {
+  /// 빈 응답도 조회 실패로 다룬다. 빈 목록으로 저장된 좌석 순위를 지우지 않는다.
+  Future<List<Seat>> _loadSeatsFor(int roomId, {bool Function()? current}) {
+    return _readWithLogin('$roomId번 열람실', (api) async {
+      final seats = await api.seats(roomId);
+      if (seats.isEmpty) throw ApiException('좌석 목록이 비어 있어요.');
+      return seats;
+    }, current: current);
+  }
+
+  /// 화면의 읽기 요청만 한 번 재시도한다. 예약·반납 같은 쓰기 요청은 여기로 보내지 않는다.
+  Future<T> _readWithLogin<T>(String source, Future<T> Function(LibraryApi) read, {bool Function()? current}) async {
+    final generation = _accountGeneration;
+    final first = _api;
+    bool valid() => mounted && _loggedIn && generation == _accountGeneration && (current?.call() ?? true);
+
     try {
-      return await _api.seats(roomId);
-    } on SessionException {
-      if (!_hasAccount) rethrow;
-      return await (await _relogin()).seats(roomId);
+      return await read(first);
+    } on Exception catch (e) {
+      if (!valid() || !_hasAccount || e is LoginException || (e is DioException && CancelToken.isCancel(e))) rethrow;
+      _log('$source 조회 실패로 세션을 확인하고 한 번 더 조회해요');
+    }
+    // 다른 요청이 이미 세션을 교체했으면 그 세션을 사용한다. 두 번째 실패는 그대로 전달한다.
+    try {
+      final api = identical(first, _api) ? await _relogin() : _api;
+      if (!valid()) throw SessionException('조회 대상이 변경됐어요.');
+      return await read(api);
+    } on LoginException catch (e) {
+      if (mounted && generation == _accountGeneration && _loggedIn) {
+        _pendingKeep = null;
+        if (_keeping) _stopKeep();
+        if (_running) _stop();
+        setState(() {
+          _invalidateAccountRequests();
+          _loggedIn = false;
+        });
+        await widget.services.secure.write(_autoLoginBlocked, '1');
+        if (mounted) unawaited(_loginFailedDialog(e));
+      }
+      rethrow;
     }
   }
 
@@ -1368,13 +1463,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await RunMarker.begin('좌석 유지 · $roomName', s.seats.length);
       _log('좌석 유지 시작: $roomName · 좌석 ${s.seats.join(', ')}${endAt == null ? ' · 끝나는 시각 없음' : ' · ${_hm(endAt)}까지'}');
       // 좌석 유지와 자동 연장이 같은 로그인을 나눠 쓴다 (서로의 로그인을 끊지 않게).
-      final shared = SharedLogin(() async {
-        final api = widget.services.newApi();
-        await api.login(uid, pw);
-        _api = api;
-        if (mounted) setState(() => _loggedIn = true);
-        return api;
-      });
+      final shared = SharedLogin(() => _refreshLogin(uid, pw));
       void startRenewal() {
         if (!mounted || _keepStopRequested || _renewer != null || !_autoRenew) return;
         _renewStatus.value = null;
@@ -1382,7 +1471,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           history: _renewHistory,
           policy: widget.services.renewPolicy,
           api: _loggedIn ? _api : null,
-          login: shared.call,
+          login: shared.forLoop(() => _loggedIn ? _api : null),
           onLog: _log,
           onStatus: _onRenewStatus,
           onEvent: _onRenewEvent,
@@ -1415,7 +1504,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         wanted: List<String>.of(s.seats),
         runPolicy: widget.services.policyFor(interval),
         policy: widget.services.keepPolicy,
-        login: shared.call,
+        login: shared.forLoop(() => _loggedIn ? _api : null),
         api: _api,
         onLog: _log,
         onStatus: _onKeepStatus,
@@ -1728,11 +1817,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ReplaceFailed(:final wanted, :final old, :final restored, :final message) => _Notice(
           title: restored ? '${wanted.code}번으로 바꾸지 못했어요' : '좌석을 바꾸다 실패했어요',
           body: restored
-              ? '${wanted.code}번 예약이 거절돼($message) 원래 ${old.seatCode}번 좌석을 다시 예약했어요. '
-                  '${old.returnable ? '이용 시간은 새로 시작되고, 도착 확인(배정 확정)도 다시 해야 할 수 있어요. ' : ''}'
-                  '다른 사람이 먼저 예약한 것 같아요. 다시 하려면 아래에서 시작해 주세요.'
-              : '${old.seatCode}번 좌석을 반납했는데 ${wanted.code}번 예약이 거절됐고($message) '
-                  '${old.seatCode}번도 다시 예약하지 못했어요. 지금 도서관 홈페이지에서 좌석을 확인해 주세요.',
+              ? '${wanted.code}번으로 바꾸지 못해 원래 ${old.seatCode}번 좌석을 다시 예약했어요. '
+                  '${old.returnable ? '이용 시간과 배정 확정 여부를 확인해 주세요.' : ''}'
+              : '${old.seatCode}번에서 ${wanted.code}번으로 바꾸는 중 문제가 생겼어요. $message '
+                  '지금 도서관 홈페이지에서 좌석을 확인해 주세요.',
         ),
       EnvironmentLost() => const _Notice(
           title: '백그라운드 실행이 끝나 예약을 멈췄어요',
@@ -1747,7 +1835,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final seat = o.lastSeat?.seatCode;
     return switch (o.reason) {
       RenewEndReason.stopped => null,
-      RenewEndReason.seatEnded when _returnedByUser => null, // 직접 반납했으니 "이용이 끝났어요"를 또 알리지 않는다
+      // 준비 중 반납하면 연장이 첫 조회에서 이미 빈 목록을 받을 수 있다.
+      RenewEndReason.seatEnded || RenewEndReason.noSeat when _returnedByUser => null,
       // 이용을 시작하기 전(배정만 된 상태)에 사라졌다: 시간 안에 도서관 안에서 배정확정을 못 했거나 다른 곳에서 취소했을 수 있다.
       RenewEndReason.seatEnded when o.lastSeat != null && !o.lastSeat!.returnable => _Notice(
           title: '배정된 좌석이 사라졌어요',
@@ -1944,7 +2033,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     if (!mounted) return;
     final value = double.tryParse(_interval.text.trim());
-    if (ok != true || value == null) {
+    if (ok != true || value == null || !value.isFinite) {
       if (ok == true) _toast('숫자로 입력해 주세요. 예: 1.5');
       setState(() => _interval.text = before);
       return;
@@ -2049,7 +2138,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final wide = size.width >= 960 && MediaQuery.textScalerOf(context).scale(16) <= 22;
+    final pin = size.width < 700 && size.height >= 500 &&
+        MediaQuery.viewInsetsOf(context).bottom == 0 && !_keeping &&
+        (_running || (_loggedIn && _selected.isNotEmpty));
     return Scaffold(
+      bottomNavigationBar: pin
+          ? Material(
+              color: Colors.white,
+              child: SafeArea(
+                top: false,
+                minimum: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  if (!_running) ...[
+                    _renewChip(Theme.of(context).colorScheme),
+                    const SizedBox(height: 8),
+                  ],
+                  _primaryAction(),
+                ]),
+              ),
+            )
+          : null,
       appBar: AppBar(
         leading: Builder(
           builder: (c) => IconButton(
@@ -2058,16 +2168,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             onPressed: () => Scaffold.of(c).openDrawer(),
           ),
         ),
-        title: const Text('도서관 좌석 예약'),
+        title: const Text('도서관 좌석 예약', maxLines: 1, overflow: TextOverflow.ellipsis),
+        actions: [
+          if (size.width >= 370 && MediaQuery.textScalerOf(context).scale(14) <= 16) ...[
+            Tooltip(message: '내 좌석 열기', child: TextButton(onPressed: _openMySeat, child: const Text('내 자리'))),
+            Tooltip(message: '좌석 유지 열기', child: TextButton(
+              onPressed: _openKeepSeat,
+              child: Text(_keeping ? '유지 관리' : '유지 설정'),
+            )),
+            const SizedBox(width: 8),
+          ] else ...[
+            IconButton(tooltip: '내 좌석 열기', onPressed: _openMySeat, icon: const Icon(Icons.event_seat_outlined)),
+            IconButton(tooltip: '좌석 유지 열기', onPressed: _openKeepSeat, icon: const Icon(Icons.push_pin_outlined)),
+          ],
+        ],
       ),
       drawer: _menu(),
       body: SafeArea(
-        // 컴퓨터의 넓은 창에서도 폰 화면처럼 한 줄로 보이게 폭을 제한하고 가운데에 둔다.
+
         child: Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 640),
+            constraints: BoxConstraints(maxWidth: wide ? 1120 : 640),
             child: ListView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
               children: [
                 if (_update != null)
@@ -2085,10 +2209,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 if (_lastResult != null && !_running) _resultCard(_lastResult!),
                 if (_keeping) _keepBanner(),
                 if (_running) _runningBanner(),
-                _loginStep(),
-                _roomStep(),
-                _seatStep(),
-                _startStep(),
+                if (wide)
+                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Expanded(flex: 4, child: Column(children: [_loginStep(), _roomStep(), _startStep()])),
+                    const SizedBox(width: 16),
+                    Expanded(flex: 6, child: _seatStep()),
+                  ])
+                else ...[
+                  _loginStep(),
+                  _roomStep(),
+                  _seatStep(),
+                  if (!pin) _startStep() else if (_phase == _Phase.running) _huntControls(),
+                ],
               ],
             ),
           ),
@@ -2229,8 +2361,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           onPressed: _running || _keeping
               ? null
               : () => setState(() {
+                    _invalidateAccountRequests();
                     _loggedIn = false;
-                    _mine = null; // 다른 계정으로 로그인할 수 있다
                   }),
           child: const Text('변경'),
         ),
@@ -2243,6 +2375,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         TextField(
           controller: _id,
+          readOnly: _running,
           keyboardType: TextInputType.number,
           textInputAction: TextInputAction.next,
           autofillHints: const [AutofillHints.username],
@@ -2251,6 +2384,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         const SizedBox(height: 10),
         TextField(
           controller: _pw,
+          readOnly: _running,
           obscureText: true,
           autofillHints: const [AutofillHints.password],
           onSubmitted: (_) => _login(),
@@ -2308,7 +2442,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         onPressed: _loadingRooms ? null : _loadRooms,
         icon: const Icon(Icons.refresh),
       ),
-      child: body,
+      child: _roomsError != null && _rooms.isNotEmpty
+          ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              _hint('열람실 정보를 갱신하지 못해 이전 목록을 표시해요.'),
+              body,
+            ])
+          : body,
     );
   }
 
@@ -2353,7 +2492,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       body = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         SeatLegend(showMine: _mineHere != null),
         const SizedBox(height: 12),
-        SeatGrid(seats: _seats, selected: _selected, mine: _mineHere, onTap: _toggle),
+        SeatGrid(seats: _seats, selected: _selected, mine: _mineHere, onTap: _running ? null : _toggle),
         const SizedBox(height: 10),
         ActionChip(
           avatar: const Icon(Icons.clear, size: 18),
@@ -2377,57 +2516,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   : const Icon(Icons.refresh),
             )
           : null,
-      child: body,
+      child: _seatsStale && _seats.isNotEmpty
+          ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              _hint('새로고침에 실패해 이전 좌석 상태를 표시해요.'),
+              body,
+            ])
+          : body,
     );
   }
 
-  Widget _startStep() {
+  Widget _huntControls() {
     final scheme = Theme.of(context).colorScheme;
-    // 자동 연장만 할 거면(좌석을 안 골랐거나, 연장만 도는 중이면) "예약"이라고 부르지 않는다.
-    final renewOnly = _autoRenew && (_phase == _Phase.idle ? _selected.isEmpty : !_huntRun);
-    // 좌석을 받은 뒤 자동 연장만 이어 가는 중이면 "시작"이 아니라 하고 있는 중이라고 보여 준다 (예약은 이미 끝났다).
-    final watchingOnly = _phase == _Phase.running && _runner == null && _renewer != null;
-    final got = watchingOnly ? _gotSeatTitle : null;
-    return StepCard(
-      step: 4,
-      title: watchingOnly ? '자동 연장 중' : (renewOnly ? '자동 연장 시작' : '예약 시작'),
-      subtitle: got,
-      done: got != null,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SizedBox(
-          height: 52,
-          child: FilledButton.icon(
-            onPressed: switch (_phase) {
-              _Phase.idle => _keeping ? null : _start, // 좌석 유지가 도는 중에는 겹쳐 시작할 수 없다
-              _Phase.running => _stop,
-              _ => null, // 시작하는 중, 멈추는 중에는 누를 수 없다
-            },
-            // 빈 좌석을 노리는 중일 때만 빨간 "중지하기". 예약이 끝나고 연장만 지켜보는 중이면 "예약 중"처럼 보이지 않게 차분한 색이다.
-            style: _phase != _Phase.running
-                ? null
-                : (watchingOnly
-                    ? FilledButton.styleFrom(
-                        backgroundColor: scheme.secondaryContainer, foregroundColor: scheme.onSecondaryContainer)
-                    : FilledButton.styleFrom(backgroundColor: scheme.error)),
-            icon: switch (_phase) {
-              _Phase.idle => const Icon(Icons.play_arrow),
-              _Phase.running => const Icon(Icons.stop),
-              _ => const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-            },
-            label: Text(
-              switch (_phase) {
-                _Phase.starting => '시작하는 중…',
-                _Phase.stopping => '멈추는 중…',
-                _Phase.running => watchingOnly ? '자동 연장 중지' : '중지하기',
-                _Phase.idle => _selected.isEmpty ? (_autoRenew ? '자동 연장만 시작' : '예약 시작') : '선택한 ${_selected.length}개 좌석 예약 시작',
-              },
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-          ),
-        ),
-        // 이미 좌석이 있는데 더 원하는 좌석을 기다리며 도는 중이면, 그 좌석은 그대로 두고 찾기만 멈출 수 있게 한다.
-        if (_phase == _Phase.running)
-          ValueListenableBuilder<RunStatus?>(
+    return           ValueListenableBuilder<RunStatus?>(
             valueListenable: _runStatus,
             builder: (context, s, _) {
               final held = s?.heldCode;
@@ -2445,13 +2545,68 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ]),
               );
             },
-          ),
+          );
+  }
+
+  Widget _startStep() {
+    final scheme = Theme.of(context).colorScheme;
+    // 자동 연장만 할 거면(좌석을 안 골랐거나, 연장만 도는 중이면) "예약"이라고 부르지 않는다.
+    final renewOnly = _autoRenew && (_phase == _Phase.idle ? _selected.isEmpty : !_huntRun);
+    // 좌석을 받은 뒤 자동 연장만 이어 가는 중이면 "시작"이 아니라 하고 있는 중이라고 보여 준다 (예약은 이미 끝났다).
+    final watchingOnly = _watchingOnly;
+    final got = watchingOnly ? _gotSeatTitle : null;
+    return StepCard(
+      step: 4,
+      title: watchingOnly ? '자동 연장 중' : (renewOnly ? '자동 연장 시작' : '예약 시작'),
+      subtitle: got,
+      done: got != null,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _primaryAction(),
+        if (_phase == _Phase.running) _huntControls(),
         // 도는 동안에는 위의 실행 배너가 자동 연장 상태를 보여 준다. 멈춰 있을 때만 켜짐/꺼짐을 알려 준다.
         if (!_running) ...[
           const SizedBox(height: 10),
           _renewChip(scheme),
         ],
       ]),
+    );
+  }
+
+  bool get _watchingOnly => _phase == _Phase.running && _runner == null && _renewer != null;
+
+  Widget _primaryAction() {
+    final scheme = Theme.of(context).colorScheme;
+    final watchingOnly = _watchingOnly;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 52),
+      child: FilledButton.icon(
+        onPressed: switch (_phase) {
+          _Phase.idle => _keeping || _loggingIn ? null : _start,
+          _Phase.running => _stop,
+          _ => null, // 시작하는 중, 멈추는 중에는 누를 수 없다
+        },
+        // 빈 좌석을 노리는 중일 때만 빨간 "중지하기". 예약이 끝나고 연장만 지켜보는 중이면 "예약 중"처럼 보이지 않게 차분한 색이다.
+        style: _phase != _Phase.running
+            ? null
+            : (watchingOnly
+                ? FilledButton.styleFrom(
+                    backgroundColor: scheme.secondaryContainer, foregroundColor: scheme.onSecondaryContainer)
+                : FilledButton.styleFrom(backgroundColor: scheme.error)),
+        icon: switch (_phase) {
+          _Phase.idle => const Icon(Icons.play_arrow),
+          _Phase.running => const Icon(Icons.stop),
+          _ => const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+        },
+        label: Text(
+          switch (_phase) {
+            _Phase.starting => '시작하는 중…',
+            _Phase.stopping => '멈추는 중…',
+            _Phase.running => watchingOnly ? '자동 연장 중지' : '중지하기',
+            _Phase.idle => _selected.isEmpty ? (_autoRenew ? '자동 연장만 시작' : '예약 시작') : '선택한 ${_selected.length}개 좌석 예약 시작',
+          },
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        ),
+      ),
     );
   }
 

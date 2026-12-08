@@ -104,7 +104,7 @@ DioException _net() => DioException.connectionError(requestOptions: RequestOptio
 /// 시험에서 쓰는 아주 짧은 간격.
 RunPolicy _fast({
   Duration giveUpAfter = const Duration(seconds: 5),
-  int maxQuickRelogins = 3,
+  int maxQuickRelogins = 1,
   Duration reloginCooldown = const Duration(hours: 1),
   int maxReserveFailures = 8,
   int maxSwapAttempts = 3,
@@ -125,8 +125,8 @@ RunPolicy _fast({
 Duration _sameInterval(Duration base, int? soonestMinutes) => base;
 
 /// 내가 갖고 있는 좌석. 예약 번호는 900, 좌석 id 는 [_seat] 와 같은 규칙(번호 + 100).
-MyCharge _held(String code, {bool returnable = false, int? room = 53}) => MyCharge(
-      id: 900,
+MyCharge _held(String code, {bool returnable = false, int? room = 53, int id = 900}) => MyCharge(
+      id: id,
       seatId: int.parse(code) + 100,
       seatCode: code,
       roomId: room,
@@ -176,6 +176,52 @@ class _Harness {
 
 void main() {
   group('정상 동작', () {
+    test('좌석 유지 중 전부 사용 중이어도 늦게 나타난 배정을 발견하고 그대로 둔다', () async {
+      final api = FakeApi(
+        seatScript: [[_seat('1', free: false)]],
+        heldScript: [[_held('7')]],
+      );
+      final runner = ReservationRunner(
+        roomId: 53,
+        wanted: const ['1'],
+        policy: const RunPolicy(interval: Duration(seconds: 30)),
+        api: api,
+        login: () async => api,
+        onLog: (_) {},
+        onStatus: (_) {},
+        replaceExisting: true,
+        heldRecheckInterval: const Duration(milliseconds: 30),
+      );
+      try {
+        final out = await runner.run().timeout(const Duration(seconds: 1));
+        expect((out as KeepingSeat).held.seatCode, '7');
+        expect(out.best, isFalse);
+        expect(api.seatCalls, greaterThan(0)); // 시작 직전 유지 루프에서 확인한 내 좌석은 바로 다시 묻지 않는다.
+        expect(api.heldCalls, 1);
+        expect(api.calls, isEmpty);
+      } finally {
+        runner.stop();
+      }
+    });
+
+    test('좌석 유지가 시작 직후 빈 후보를 찾아도 예약 전에 새 배정을 확인한다', () async {
+      final api = FakeApi(seatScript: [[_seat('1')]], heldScript: [[_held('7')]]);
+      final runner = ReservationRunner(
+        roomId: 53,
+        wanted: const ['1'],
+        policy: _fast(),
+        api: api,
+        login: () async => api,
+        onLog: (_) {},
+        onStatus: (_) {},
+        heldRecheckInterval: const Duration(minutes: 1),
+      );
+      expect(await runner.run(), isA<KeepingSeat>());
+      expect(api.seatCalls, 1);
+      expect(api.heldCalls, 1);
+      expect(api.calls, isEmpty);
+    });
+
     test('우선순위가 높은 빈 좌석을 예약한다', () async {
       final api = FakeApi(seatScript: [
         [_seat('1'), _seat('2'), _seat('3', free: false)],
@@ -272,8 +318,9 @@ void main() {
         ApiException('예상하지 못한 응답 (HTTP 200)'),
         [_seat('1')],
       ], reserveScript: [_ok]);
-      final h = _Harness(api: api);
+      final h = _Harness(api: api, logins: [api]);
       expect(await h.run(), isA<Reserved>());
+      expect(h.loginCalls, 1);
       expect(h.logs.any((l) => l.contains('서버 응답 오류')), isTrue);
       expect(h.logs.any((l) => l.contains('서버 연결이 돌아왔어요')), isTrue);
     });
@@ -283,7 +330,7 @@ void main() {
         ApiException('서버 오류 (HTTP 503)'),
         [_seat('1')],
       ], reserveScript: [_ok]);
-      final h = _Harness(api: api);
+      final h = _Harness(api: api, logins: [api]);
       await h.run();
       expect(h.statuses.first.errorStreak, 1);
       expect(h.statuses.first.lastError, contains('503'));
@@ -292,7 +339,7 @@ void main() {
 
     test('오류만 오래 계속되면 포기하고 사유를 알린다', () async {
       final api = FakeApi(seatScript: [ApiException('서버 오류 (HTTP 500)')]);
-      final h = _Harness(api: api, policy: _fast(giveUpAfter: const Duration(milliseconds: 150)));
+      final h = _Harness(api: api, logins: [api], policy: _fast(giveUpAfter: const Duration(milliseconds: 150)));
       final out = await h.run();
       expect(out, isA<ServerUnavailable>());
       expect((out as ServerUnavailable).lastError, contains('500'));
@@ -310,6 +357,54 @@ void main() {
   });
 
   group('로그인', () {
+    test('빈 목록과 통신 오류가 이어져도 한 번만 재로그인하고 우선순위를 보존한다', () async {
+      final stale = FakeApi(seatScript: [<Seat>[]]);
+      final fresh = FakeApi(seatScript: [
+        _net(), ApiException('503'), <Seat>[], [_seat('1'), _seat('2')],
+      ], reserveScript: [_ok]);
+      final h = _Harness(api: stale, logins: [fresh], wanted: ['2', '1'],
+          policy: _fast(giveUpAfter: const Duration(milliseconds: 250)));
+      expect(await h.run(), isA<Reserved>());
+      expect(h.loginCalls, 1);
+      expect(fresh.calls, ['reserve:102']);
+      expect(h.statuses.last.errorStreak, 0);
+    });
+
+    test('재로그인 중 네트워크가 끊겨도 한 번만 로그인하고 기존 연결로 복구한다', () async {
+      final api = FakeApi(seatScript: [_net(), [_seat('1')]], reserveScript: [_ok]);
+      final h = _Harness(api: api, logins: [_net()], policy: _fast(giveUpAfter: const Duration(milliseconds: 200)));
+      expect(await h.run(), isA<Reserved>());
+      expect(h.loginCalls, 1);
+    });
+
+    test('좌석 목록이 정상으로 돌아오면 다음 장애에서 한 번 더 복구한다', () async {
+      final api = FakeApi(seatScript: [_net(), [_seat('1', free: false)], <Seat>[], [_seat('1')]], reserveScript: [_ok]);
+      final h = _Harness(api: api, logins: [api]);
+      expect(await h.run(), isA<Reserved>());
+      expect(h.loginCalls, 2);
+    });
+
+    test('조회만 성공하고 예약 요청만 세션 만료여도 재로그인을 반복하지 않는다', () async {
+      final api = FakeApi(seatScript: [[_seat('1')]], reserveScript: [SessionException('만료')]);
+      final h = _Harness(api: api, logins: [api, LoginException('중복 로그인')],
+          policy: _fast(giveUpAfter: const Duration(milliseconds: 100)));
+      try {
+        expect(await h.run().timeout(const Duration(milliseconds: 600)), isA<ServerUnavailable>());
+        expect(h.loginCalls, 1);
+      } finally {
+        h.runner.stop();
+      }
+    });
+
+    test('예약 요청이 로그인 필요 코드로 거절되면 한 번 재로그인한다', () async {
+      final stale = FakeApi(seatScript: [[_seat('1')]], reserveScript: [const {'code': 'error.authentication.needLogin'}]);
+      final fresh = FakeApi(seatScript: [[_seat('1')]], reserveScript: [_ok]);
+      final h = _Harness(api: stale, logins: [fresh]);
+      expect(await h.run(), isA<Reserved>());
+      expect(h.loginCalls, 1);
+      expect(stale.reserveCalls, 1);
+    });
+
     test('처음 로그인이 거절되면 재시도 없이 멈춘다 (계정 잠금 방지)', () async {
       final h = _Harness(logins: [LoginException('error.authentication 비밀번호 불일치')]);
       final out = await h.run();
@@ -525,6 +620,17 @@ void main() {
       expect(api.heldCalls, 1); // 시작할 때 한 번만 확인한다
     });
 
+    test('현재 좌석이 빈 자리로 잘못 표시돼도 반납하지 않는다', () async {
+      final api = FakeApi(
+        seatScript: [room(free: {'2'}), room(free: {'1'})],
+        heldScript: [[_held('2')]],
+        reserveScript: [_ok],
+      );
+      final h = _Harness(api: api, replace: true, wanted: ['1', '2'], confirm: yes([]));
+      expect(await h.run(), isA<Reserved>());
+      expect(api.calls, ['cancel:900', 'reserve:101']);
+    });
+
     test('이미 더 원하는 좌석이 있으면 덜 원하는 좌석으로는 바꾸지 않고, 더 원하는 좌석이 나면 바꾼다', () async {
       // 우선순위 1 > 2 > 3, 나는 2번을 갖고 있다. 처음엔 3번만 비어 있고(바꾸면 손해), 다음에 1번이 난다.
       final api = FakeApi(
@@ -684,6 +790,22 @@ void main() {
       expect(out, isA<ReplaceFailed>());
       expect((out as ReplaceFailed).restored, isFalse);
       expect(api.calls, ['cancel:900', 'reserve:101', 'reserve:107']);
+    });
+
+    test('같은 번호라도 새 배정이면 이전 교체 동의로 반납하지 않는다', () async {
+      final api = FakeApi(
+        seatScript: [room(free: {'1'})],
+        heldScript: [[_held('7')], [_held('7', id: 901)]],
+        reserveScript: [_ok],
+      );
+      final asked = <int>[];
+      final h = _Harness(api: api, replace: true, confirm: (held, _) async {
+        asked.add(held.id);
+        return held.id == 900;
+      });
+      expect(await h.run(), isA<Stopped>());
+      expect(asked, [900, 901]);
+      expect(api.calls, isEmpty);
     });
 
     test('반납이 거절되면 예약하지 않고, 계속 거절되면 멈춘다', () async {

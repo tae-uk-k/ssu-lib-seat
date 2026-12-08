@@ -20,6 +20,13 @@ MyCharge _charge({int? remaining = 100, bool inUse = true, bool? renewable}) => 
 
 void main() {
   group('clockText', () {
+    test('지난 확정 기한과 모레를 내일로 표시하지 않는다', () {
+      final base = DateTime(2026, 12, 31);
+      expect(clockText(DateTime(2026, 12, 30), base: base), '12월 30일 00:00');
+      expect(clockText(DateTime(2027, 1, 1), base: base), '내일 00:00');
+      expect(clockText(DateTime(2027, 1, 2), base: base), '1월 2일 00:00');
+    });
+
     test('시각을 두 자리씩 적는다', () {
       expect(clockText(DateTime(2026, 10, 9, 7, 5)), '07:05');
     });
@@ -95,6 +102,67 @@ void main() {
       ));
       await tester.pump();
     }
+
+    testWidgets('반납 전에 시작한 조회가 늦게 끝나도 반납한 좌석이 다시 나타나지 않는다', (tester) async {
+      final pending = Completer<List<MyCharge>>();
+      final returned = Completer<String?>();
+      var calls = 0;
+      await pump(tester, v: view(), onReturn: (_) => returned.future, load: () async {
+        calls++;
+        if (calls == 2) return pending.future;
+        return calls == 1 ? [_charge()] : [];
+      });
+      await tester.tap(find.text('반납하기'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('반납'));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.byTooltip('새로고침'));
+      await tester.pump();
+      returned.complete(null);
+      await tester.pump();
+      pending.complete([_charge()]);
+      await tester.pumpAndSettle();
+      expect(calls, 3);
+      expect(find.text('반납하기'), findsNothing);
+    });
+
+    testWidgets('반납 처리에서 예외가 발생해도 버튼이 복구된다', (tester) async {
+      await pump(tester, v: view(), load: () async => [_charge()], onReturn: (_) async => throw StateError('offline'));
+      await tester.tap(find.text('반납하기'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('반납'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('처리 결과를 확인하지 못했어요.'.keepWords), findsOneWidget);
+      expect(tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '반납하기')).onPressed, isNotNull);
+    });
+
+    testWidgets('다시 로그인하면 이전 출입 확인 응답을 무시한다', (tester) async {
+      final old = Completer<ArrivalCheck>();
+      await pump(tester, load: () async => [], v: view(), onCheckArrival: (_) => old.future);
+      await tester.tap(find.text('지금 확인'));
+      await tester.pump();
+      await pump(tester, loggedIn: false, load: () async => [], v: view());
+      await pump(tester, load: () async => [], v: view());
+      expect(find.text('지금 확인'), findsOneWidget);
+      old.complete(const ArrivalCheck(accepted: true, confirmed: true));
+      await tester.pumpAndSettle();
+      expect(find.text('도서관 안에 있는 것으로 확인됐어요'.keepWords), findsNothing);
+    });
+
+    testWidgets('좁은 화면과 큰 글씨에서도 배정 취소 확인창을 사용할 수 있다', (tester) async {
+      await pump(tester, v: view(), load: () async => [_charge(inUse: false)]);
+      tester.view.physicalSize = const Size(320, 568);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('배정 취소하기'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('배정 취소하기'));
+      await tester.pumpAndSettle();
+      expect(find.text('아니요').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('자동 연장 상태 세 가지: 꺼짐, 켜졌지만 시작 전, 동작 중이 서로 다르게 보인다', (tester) async {
       await pump(tester, load: () async => [], v: view(enabled: false));

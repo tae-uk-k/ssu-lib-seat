@@ -21,6 +21,9 @@ Future<void> _drag(WidgetTester tester, Offset from, Offset to) async {
   await tester.pump(const Duration(seconds: 1));
 }
 
+SeatLayout _layout(int room) =>
+    SeatLayout.fromJson(jsonDecode(File('assets/layouts/r$room.json').readAsStringSync()) as Map<String, dynamic>);
+
 void main() {
   void phone(WidgetTester tester) {
     tester.view.physicalSize = const Size(390, 800);
@@ -28,19 +31,86 @@ void main() {
     addTearDown(tester.view.reset);
   }
 
+  testWidgets('좁은 화면과 큰 글자에서도 개별 해제 후 순위를 갱신한다', (tester) async {
+    phone(tester);
+    tester.view.physicalSize = const Size(320, 568);
+    final layout = _layout(54);
+    final selected = ['1', '2'];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(size: Size(320, 568), textScaler: TextScaler.linear(2)),
+          child: StatefulBuilder(
+            builder: (context, refresh) => SeatMapPage(
+              title: '이름이 긴 열람실의 좌석 도면',
+              layout: layout,
+              seats: _seats(layout.seats.length),
+              selected: selected,
+              onTap: (seat) => refresh(() => selected.remove(seat.code)),
+              onClear: () => refresh(selected.clear),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byTooltip('1번 선택 해제'));
+    await tester.pumpAndSettle();
+    expect(selected, ['2']);
+    expect(find.text('1순위 2번'), findsOneWidget);
+    expect(find.text('1개 선택'), findsOneWidget);
+    await tester.tap(find.text('모두 해제'));
+    await tester.pumpAndSettle();
+    expect(find.text('0개 선택'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('읽기 전용 도면은 순위와 위치를 유지하고 선택 동작을 제공하지 않는다', (tester) async {
+    phone(tester);
+    final layout = _layout(54);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SeatMapPage(
+          title: '열람실',
+          layout: layout,
+          seats: _seats(layout.seats.length),
+          selected: const ['1'],
+          onTap: null,
+        ),
+      ),
+    );
+    expect(find.byTooltip('1번 위치 보기'), findsOneWidget);
+    expect(find.byTooltip('1번 선택 해제'), findsNothing);
+    final tile = tester.widget<Semantics>(
+      find.byWidgetPredicate((w) => w is Semantics && w.properties.label == '1번, 빈 좌석, 1순위'),
+    );
+    expect(tile.properties.selected, isTrue);
+    expect(tile.properties.onTap, isNull);
+  });
+
   testWidgets('미리보기: 누르면 열리고, 위로 밀면 페이지가 스크롤된다', (tester) async {
     phone(tester);
-    final layout = (await SeatLayout.load(53))!;
+    final layout = _layout(53);
     final scroll = ScrollController();
     var opened = 0;
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: ListView(controller: scroll, children: [
-          SeatMapPreview(layout: layout, seats: _seats(layout.seats.length), selected: const [], onOpen: () => opened++),
-          const SizedBox(height: 1500),
-        ]),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            controller: scroll,
+            children: [
+              SeatMapPreview(
+                layout: layout,
+                seats: _seats(layout.seats.length),
+                selected: const [],
+                onOpen: () => opened++,
+              ),
+              const SizedBox(height: 1500),
+            ],
+          ),
+        ),
       ),
-    ));
+    );
     await tester.tap(find.byType(SeatMapPreview));
     expect(opened, 1);
     final c = tester.getCenter(find.byType(SeatMapPreview));
@@ -51,24 +121,37 @@ void main() {
   testWidgets('내가 예약한 좌석은 구역 색·고른 좌석(분홍)과 다른 색이고, 고른 순서 표시는 그대로 남는다', (tester) async {
     phone(tester);
     // 도면은 에셋 대신 파일에서 직접 읽는다 (에셋 읽기가 진행 중인 채 시험이 끝나면 이후 시험까지 막힌다).
-    final layout = SeatLayout.fromJson(jsonDecode(File('assets/layouts/r54.json').readAsStringSync()) as Map<String, dynamic>);
+    final layout = SeatLayout.fromJson(
+      jsonDecode(File('assets/layouts/r54.json').readAsStringSync()) as Map<String, dynamic>,
+    );
     // 3번은 내가 예약해서 사용 중으로 내려온다. 4번은 다른 사람이 쓰는 좌석.
     final seats = [
       for (var i = 0; i < layout.seats.length; i++)
-        Seat(id: i, code: '${i + 1}', active: true, occupied: i == 2 || i == 3, remainingTime: i == 2 ? 100 : 0, chargeTime: 240),
+        Seat(
+          id: i,
+          code: '${i + 1}',
+          active: true,
+          occupied: i == 2 || i == 3,
+          remainingTime: i == 2 ? 100 : 0,
+          chargeTime: 240,
+        ),
     ];
     // 칸만 센다 (테두리가 있는 사각형). 범례의 작은 칸은 이 화면에 없다.
-    Finder tiles(Color c) => find.byWidgetPredicate((w) =>
-        w is DecoratedBox &&
-        w.decoration is BoxDecoration &&
-        (w.decoration as BoxDecoration).color == c &&
-        (w.decoration as BoxDecoration).border != null);
+    Finder tiles(Color c) => find.byWidgetPredicate(
+      (w) =>
+          w is DecoratedBox &&
+          w.decoration is BoxDecoration &&
+          (w.decoration as BoxDecoration).color == c &&
+          (w.decoration as BoxDecoration).border != null,
+    );
 
-    Future<void> show({String? mine, List<String> selected = const []}) => tester.pumpWidget(MaterialApp(
-          home: Scaffold(
-            body: SeatMapPreview(layout: layout, seats: seats, selected: selected, mine: mine, onOpen: () {}),
-          ),
-        ));
+    Future<void> show({String? mine, List<String> selected = const []}) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SeatMapPreview(layout: layout, seats: seats, selected: selected, mine: mine, onOpen: () {}),
+        ),
+      ),
+    );
 
     await show();
     expect(tiles(kMineBg), findsNothing); // 내 좌석을 모르면 평소 색 그대로
@@ -86,19 +169,35 @@ void main() {
     expect(find.text('1'), findsWidgets); // 우선순위 1 (좌석 1번 칸과 같은 글자라 개수만 본다)
 
     // 범례는 내 좌석이 있을 때만 "내가 예약한 좌석"을 보인다.
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SeatMapLegend(layout: layout))));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: SeatMapLegend(layout: layout)),
+      ),
+    );
     expect(find.text('내가 예약한 좌석'), findsNothing);
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SeatMapLegend(layout: layout, showMine: true))));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: SeatMapLegend(layout: layout, showMine: true)),
+      ),
+    );
     expect(find.text('내가 예약한 좌석'), findsOneWidget);
   });
 
   testWidgets('전체 화면 도면: 시작 배율, 한 손가락 이동, 좌석 탭, 축소 상태 핀치', (tester) async {
     phone(tester);
-    final layout = (await SeatLayout.load(54))!;
+    final layout = _layout(54);
     final tapped = <String>[];
-    await tester.pumpWidget(MaterialApp(
-      home: SeatMapPage(title: '열람실', layout: layout, seats: _seats(layout.seats.length), selected: const [], onTap: (s) => tapped.add(s.code)),
-    ));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SeatMapPage(
+          title: '열람실',
+          layout: layout,
+          seats: _seats(layout.seats.length),
+          selected: const [],
+          onTap: (s) => tapped.add(s.code),
+        ),
+      ),
+    );
     final viewer = find.byType(InteractiveViewer);
     Matrix4 m() => tester.widget<InteractiveViewer>(viewer).transformationController!.value;
     final c = tester.getCenter(viewer);

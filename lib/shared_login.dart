@@ -17,12 +17,36 @@ class SharedLogin {
   LibraryApi? _api;
   DateTime? _at;
 
+  /// 각 작업이 마지막으로 받은 세션을 기억한다. 다른 작업이 이미 갱신했으면
+  /// 시간과 관계없이 그 세션을 먼저 쓴다. 실패한 세션 자체는 재사용하지 않는다.
+  Future<LibraryApi> Function() forLoop(LibraryApi? Function() latest) {
+    var previous = latest();
+    return () async {
+      final current = latest();
+      final running = _inFlight;
+      final LibraryApi next;
+      if (running != null) {
+        next = await running;
+      } else if (current != null && !identical(previous, current)) {
+        next = current;
+      } else {
+        next = await (previous == null ? call() : _fresh());
+      }
+      previous = next;
+      return next;
+    };
+  }
+
   /// 로그인한 API 를 돌려준다. 새로 로그인한 횟수를 줄이려고 [reuseWithin] 안의 로그인은 다시 쓴다.
   Future<LibraryApi> call() {
     final running = _inFlight;
     if (running != null) return running;
     final api = _api, at = _at;
     if (api != null && at != null && _now().difference(at) < reuseWithin) return Future.value(api);
+    return _fresh();
+  }
+
+  Future<LibraryApi> _fresh() {
     final attempt = _create().then((a) {
       _api = a;
       _at = _now();

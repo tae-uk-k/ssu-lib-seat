@@ -57,6 +57,14 @@ void main() {
   });
 
   group('좌석 조회', () {
+    test('점유 여부가 누락되거나 불명확한 좌석은 빈자리로 반환하지 않는다', () async {
+      for (final fields in <Map<String, dynamic>>[{}, {'isOccupied': null}, {'isOccupied': 'false'}]) {
+        final seat = {'id': 8, 'code': '8', 'isActive': true, ...fields};
+        final api = _api((_) => _json({'success': true, 'data': {'list': [seat]}}));
+        await expectLater(api.seats(1), throwsA(isA<ApiException>()));
+      }
+    });
+
     test('정상 응답을 읽는다', () async {
       final api = _api((_) => _json({
             'success': true,
@@ -141,6 +149,12 @@ void main() {
     test('isReturnable 이 true 면 이용 중으로 본다', () async {
       final api = _api((_) => _json({'success': true, 'data': {'list': [charge(returnable: true)]}}));
       expect((await api.myCharges()).first.returnable, isTrue);
+    });
+
+    test('내 좌석 응답이 불완전하면 해제로 판단하지 않는다', () async {
+      for (final data in [null, <String, dynamic>{}, {'list': null}]) {
+        await expectLater(_api((_) => _json({'success': true, 'data': data})).myCharges(), throwsA(isA<ApiException>()));
+      }
     });
 
     test('기록이 없으면 빈 목록 (success.noRecord, data 없음도 포함)', () async {

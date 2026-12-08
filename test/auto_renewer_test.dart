@@ -35,6 +35,7 @@ class _Api implements LibraryApi {
   final List<Object> renew;
   final List<bool> arrival;
   int heldCalls = 0, renewCalls = 0, arrivalCalls = 0;
+  Completer<void>? heldGate;
   final arrivalMethodsAsked = <String>[];
 
   Object _next(List<Object> script, int i) => script[i < script.length ? i : script.length - 1];
@@ -42,6 +43,7 @@ class _Api implements LibraryApi {
   @override
   Future<List<MyCharge>> myCharges() async {
     final i = heldCalls++;
+    if (heldGate != null) await heldGate!.future;
     if (held.isEmpty) return const [];
     final v = _next(held, i);
     if (v is Exception || v is Error) throw v;
@@ -499,6 +501,18 @@ void main() {
       expect(fresh.renewCalls, 1);
     });
 
+    test('연장 요청만 세션 만료로 계속 실패해도 장애 제한 시간이 적용된다', () async {
+      final api = _Api(held: [[_mine()]], renew: [SessionException('만료')]);
+      final h = _Harness(api: api, logins: [api], policy: _fast(giveUpAfter: const Duration(milliseconds: 100)));
+      try {
+        final out = await h.run().timeout(const Duration(milliseconds: 600));
+        expect(out.reason, RenewEndReason.serverUnavailable);
+        expect(h.loginCalls, 1);
+      } finally {
+        h.renewer.stop();
+      }
+    });
+
     test('연장만 계속 로그인 만료로 거절돼도 로그인을 끝없이 반복하지 않는다', () async {
       final api = _Api(held: [
         [_mine()],
@@ -553,6 +567,20 @@ void main() {
   });
 
   group('멈춤', () {
+    test('내 좌석 응답 대기 중 중지하면 뒤늦게 출입 확인과 상태 갱신을 하지 않는다', () async {
+      final api = _Api(held: [[_mine(methods: ['GATE'])]])..heldGate = Completer<void>();
+      final h = _Harness(api: api);
+      final run = h.run();
+      await Future<void>.delayed(Duration.zero);
+      expect(api.heldCalls, 1);
+      h.renewer.stop();
+      api.heldGate!.complete();
+      expect((await run).reason, RenewEndReason.stopped);
+      expect(api.arrivalCalls, 0);
+      expect(api.renewCalls, 0);
+      expect(h.statuses, isEmpty);
+    });
+
     test('대기 중에 멈추면 바로 끝난다', () async {
       final api = _Api(held: [
         [_mine(remaining: 100)],

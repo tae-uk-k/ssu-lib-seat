@@ -1,0 +1,731 @@
+{
+  "nodes": [
+    {
+      "id": "boot",
+      "label": "앱 열기",
+      "group": "시작"
+    },
+    {
+      "id": "home",
+      "label": "홈",
+      "group": "시작"
+    },
+    {
+      "id": "login",
+      "label": "계정 입력·저장 선택",
+      "group": "시작"
+    },
+    {
+      "id": "auth",
+      "label": "로그인됨",
+      "group": "시작"
+    },
+    {
+      "id": "retry",
+      "label": "세션 재인증",
+      "group": "시작"
+    },
+    {
+      "id": "fail",
+      "label": "계정 거절",
+      "group": "시작"
+    },
+    {
+      "id": "rooms",
+      "label": "열람실 목록·잔여 수",
+      "group": "선택"
+    },
+    {
+      "id": "load",
+      "label": "좌석 새로고침",
+      "group": "선택"
+    },
+    {
+      "id": "map",
+      "label": "확대 도면·순위 이동",
+      "group": "선택"
+    },
+    {
+      "id": "list",
+      "label": "번호 목록",
+      "group": "선택"
+    },
+    {
+      "id": "pick",
+      "label": "선택·해제·순위 저장",
+      "group": "선택"
+    },
+    {
+      "id": "start",
+      "label": "실행 준비",
+      "group": "예약"
+    },
+    {
+      "id": "hunt",
+      "label": "빈자리 탐색",
+      "group": "예약"
+    },
+    {
+      "id": "ask",
+      "label": "기존 좌석 교체 확인",
+      "group": "예약"
+    },
+    {
+      "id": "swap",
+      "label": "반납 또는 취소 후 예약",
+      "group": "예약"
+    },
+    {
+      "id": "restore",
+      "label": "원래 좌석 재예약",
+      "group": "예약"
+    },
+    {
+      "id": "assigned",
+      "label": "배정",
+      "group": "예약"
+    },
+    {
+      "id": "stop",
+      "label": "종료·결과",
+      "group": "예약"
+    },
+    {
+      "id": "mine",
+      "label": "조회·남은 시간",
+      "group": "내 좌석"
+    },
+    {
+      "id": "gate",
+      "label": "도서관 안 확인",
+      "group": "내 좌석"
+    },
+    {
+      "id": "release",
+      "label": "반납·취소 확인",
+      "group": "내 좌석"
+    },
+    {
+      "id": "check",
+      "label": "대상 재조회",
+      "group": "내 좌석"
+    },
+    {
+      "id": "return",
+      "label": "서버 반납·취소",
+      "group": "내 좌석"
+    },
+    {
+      "id": "toggle",
+      "label": "자동 연장 설정",
+      "group": "연장"
+    },
+    {
+      "id": "watch",
+      "label": "연장 대기",
+      "group": "연장"
+    },
+    {
+      "id": "renew",
+      "label": "출입 확인·연장 요청",
+      "group": "연장"
+    },
+    {
+      "id": "config",
+      "label": "좌석 유지 설정",
+      "group": "유지"
+    },
+    {
+      "id": "own",
+      "label": "내 좌석 1순위",
+      "group": "유지"
+    },
+    {
+      "id": "time",
+      "label": "종료 시각·취소 설정",
+      "group": "유지"
+    },
+    {
+      "id": "keep",
+      "label": "유지 실행",
+      "group": "유지"
+    },
+    {
+      "id": "hold",
+      "label": "배정 감시",
+      "group": "유지"
+    },
+    {
+      "id": "seek",
+      "label": "재탐색",
+      "group": "유지"
+    },
+    {
+      "id": "end",
+      "label": "시간 종료 판정",
+      "group": "유지"
+    },
+    {
+      "id": "menu",
+      "label": "메뉴",
+      "group": "관리"
+    },
+    {
+      "id": "interval",
+      "label": "확인 간격",
+      "group": "관리"
+    },
+    {
+      "id": "log",
+      "label": "진행 기록",
+      "group": "관리"
+    },
+    {
+      "id": "crash",
+      "label": "오류 기록",
+      "group": "관리"
+    },
+    {
+      "id": "battery",
+      "label": "배터리 제한",
+      "group": "관리"
+    },
+    {
+      "id": "update",
+      "label": "버전 조회",
+      "group": "관리"
+    },
+    {
+      "id": "install",
+      "label": "설치·다운로드",
+      "group": "관리"
+    },
+    {
+      "id": "notice",
+      "label": "화면 또는 시스템 알림",
+      "group": "관리"
+    }
+  ],
+  "edges": [
+    {
+      "source": "boot",
+      "target": "home",
+      "label": "저장한 방·후보·간격·연장 설정 복원"
+    },
+    {
+      "source": "boot",
+      "target": "notice",
+      "label": "비정상 종료 흔적 안내"
+    },
+    {
+      "source": "boot",
+      "target": "login",
+      "label": "저장 계정이 있고 차단되지 않았으면 자동 시도"
+    },
+    {
+      "source": "home",
+      "target": "login",
+      "label": "직접 입력 또는 계정 변경"
+    },
+    {
+      "source": "login",
+      "target": "auth",
+      "label": "인증 성공"
+    },
+    {
+      "source": "login",
+      "target": "fail",
+      "label": "거절 시 중단·자동 로그인 거절이면 다음 자동 시도 차단"
+    },
+    {
+      "source": "fail",
+      "target": "login",
+      "label": "직접 재입력"
+    },
+    {
+      "source": "auth",
+      "target": "login",
+      "label": "예약·유지 중 변경 불가"
+    },
+    {
+      "source": "auth",
+      "target": "load",
+      "label": "로그인 후 좌석 갱신"
+    },
+    {
+      "source": "home",
+      "target": "rooms",
+      "label": "로그인 전에도 조회·새로고침"
+    },
+    {
+      "source": "rooms",
+      "target": "rooms",
+      "label": "이용 불가 방 선택 차단"
+    },
+    {
+      "source": "rooms",
+      "target": "load",
+      "label": "방 전환 시 기존 선택 저장·해당 방 선택 복원"
+    },
+    {
+      "source": "load",
+      "target": "retry",
+      "label": "로그인 상태에서 빈 목록·오류면 한 번 재조회"
+    },
+    {
+      "source": "retry",
+      "target": "fail",
+      "label": "인증 거절"
+    },
+    {
+      "source": "retry",
+      "target": "load",
+      "label": "성공 시 목록 갱신·다시 실패하면 기존 후보 보존"
+    },
+    {
+      "source": "load",
+      "target": "map",
+      "label": "도면 있음"
+    },
+    {
+      "source": "load",
+      "target": "list",
+      "label": "도면 없음·읽기 실패"
+    },
+    {
+      "source": "map",
+      "target": "pick",
+      "label": "터치 순서·모두 해제"
+    },
+    {
+      "source": "list",
+      "target": "pick",
+      "label": "번호 선택·모두 해제"
+    },
+    {
+      "source": "pick",
+      "target": "start",
+      "label": "후보와 계정 필요·중복 실행과 설치 중 시작 차단"
+    },
+    {
+      "source": "start",
+      "target": "hunt",
+      "label": "권한·백그라운드 준비 후 탐색·서비스 실패 시 경고"
+    },
+    {
+      "source": "start",
+      "target": "retry",
+      "label": "로그인되지 않았으면 입력 계정 인증"
+    },
+    {
+      "source": "hunt",
+      "target": "hunt",
+      "label": "빈자리 없음·남은 시간별 간격·일시 오류 지연"
+    },
+    {
+      "source": "hunt",
+      "target": "ask",
+      "label": "기존 배정 발견"
+    },
+    {
+      "source": "ask",
+      "target": "stop",
+      "label": "거절·화면 비활성·이미 1순위"
+    },
+    {
+      "source": "ask",
+      "target": "hunt",
+      "label": "동의하면 기존보다 앞선 후보만"
+    },
+    {
+      "source": "hunt",
+      "target": "swap",
+      "label": "교체 동의·상위 빈자리·기존 배정 재확인"
+    },
+    {
+      "source": "swap",
+      "target": "restore",
+      "label": "새 예약 실패"
+    },
+    {
+      "source": "restore",
+      "target": "hunt",
+      "label": "복구 성공·재시도 한도 이내"
+    },
+    {
+      "source": "restore",
+      "target": "stop",
+      "label": "복구 실패 또는 한도 도달"
+    },
+    {
+      "source": "swap",
+      "target": "assigned",
+      "label": "새 예약 성공"
+    },
+    {
+      "source": "hunt",
+      "target": "assigned",
+      "label": "기존 배정 없이 예약 성공"
+    },
+    {
+      "source": "hunt",
+      "target": "stop",
+      "label": "수동 중지·거절 한도·장기 장애·인증 실패"
+    },
+    {
+      "source": "assigned",
+      "target": "stop",
+      "label": "연장 꺼짐"
+    },
+    {
+      "source": "assigned",
+      "target": "watch",
+      "label": "연장 켜짐"
+    },
+    {
+      "source": "start",
+      "target": "watch",
+      "label": "자동 연장 병행 또는 후보 없이 연장만"
+    },
+    {
+      "source": "hunt",
+      "target": "watch",
+      "label": "찾기만 멈추면 진행 중인 연장 유지"
+    },
+    {
+      "source": "home",
+      "target": "menu",
+      "label": "왼쪽 메뉴"
+    },
+    {
+      "source": "menu",
+      "target": "mine",
+      "label": "내 좌석"
+    },
+    {
+      "source": "mine",
+      "target": "login",
+      "label": "미로그인"
+    },
+    {
+      "source": "mine",
+      "target": "gate",
+      "label": "로그인 후 직접 확인·좌석 없어도 가능"
+    },
+    {
+      "source": "gate",
+      "target": "mine",
+      "label": "확인·미확인·거절·오류 표시"
+    },
+    {
+      "source": "mine",
+      "target": "release",
+      "label": "배정 있을 때"
+    },
+    {
+      "source": "release",
+      "target": "mine",
+      "label": "아니요"
+    },
+    {
+      "source": "release",
+      "target": "check",
+      "label": "동의 시 탐색·유지 중단 후 재확인"
+    },
+    {
+      "source": "check",
+      "target": "mine",
+      "label": "배정 변경·확인 불가 시 차단"
+    },
+    {
+      "source": "check",
+      "target": "return",
+      "label": "같은 배정이면 현재 이용 상태로 반납 또는 취소"
+    },
+    {
+      "source": "return",
+      "target": "retry",
+      "label": "세션 만료 시 재인증·대상 재검사"
+    },
+    {
+      "source": "retry",
+      "target": "check",
+      "label": "반납 재시도 전"
+    },
+    {
+      "source": "return",
+      "target": "mine",
+      "label": "성공 시 갱신·실패 시 이유·통신 불확실하면 다시 조회"
+    },
+    {
+      "source": "return",
+      "target": "stop",
+      "label": "성공 시 연장 종료 유도"
+    },
+    {
+      "source": "mine",
+      "target": "toggle",
+      "label": "켜기·끄기"
+    },
+    {
+      "source": "toggle",
+      "target": "watch",
+      "label": "실행 중 합류 또는 대기 중 보유 확인 후 시작"
+    },
+    {
+      "source": "toggle",
+      "target": "stop",
+      "label": "단독 연장 끄기"
+    },
+    {
+      "source": "toggle",
+      "target": "hunt",
+      "label": "탐색 중 끄면 탐색 계속"
+    },
+    {
+      "source": "toggle",
+      "target": "keep",
+      "label": "유지 중 끄면 유지 계속"
+    },
+    {
+      "source": "mine",
+      "target": "watch",
+      "label": "이미 켜져 있으면 연장만 직접 시작"
+    },
+    {
+      "source": "watch",
+      "target": "renew",
+      "label": "종료 30분 전부터"
+    },
+    {
+      "source": "renew",
+      "target": "watch",
+      "label": "성공 후 다음 대기·거절 시 5분 뒤 재시도"
+    },
+    {
+      "source": "watch",
+      "target": "stop",
+      "label": "단독 실행 중 좌석 소멸·수동 중지"
+    },
+    {
+      "source": "watch",
+      "target": "watch",
+      "label": "탐색·유지 병행 중엔 새 배정 대기"
+    },
+    {
+      "source": "menu",
+      "target": "config",
+      "label": "좌석 유지"
+    },
+    {
+      "source": "config",
+      "target": "login",
+      "label": "미로그인 시 시작 불가"
+    },
+    {
+      "source": "config",
+      "target": "own",
+      "label": "현재 좌석 조회·다른 방이면 전환"
+    },
+    {
+      "source": "own",
+      "target": "config",
+      "label": "실패 시 선택 보존·성공 시 맨 앞"
+    },
+    {
+      "source": "config",
+      "target": "time",
+      "label": "무기한·1/2/4시간·지정 시각"
+    },
+    {
+      "source": "time",
+      "target": "config",
+      "label": "종료 시 미확정 취소 선택"
+    },
+    {
+      "source": "config",
+      "target": "toggle",
+      "label": "공유 설정 변경·대기 중이면 설정만 저장"
+    },
+    {
+      "source": "config",
+      "target": "keep",
+      "label": "로그인·방·별도 후보 필요·예약 탐색과 설치 중 차단"
+    },
+    {
+      "source": "config",
+      "target": "config",
+      "label": "별도 도면 또는 번호 목록에서 순위 편집·완료"
+    },
+    {
+      "source": "watch",
+      "target": "keep",
+      "label": "연장 단독이면 기존 실행 정리 후 전환"
+    },
+    {
+      "source": "keep",
+      "target": "watch",
+      "label": "연장 켜짐"
+    },
+    {
+      "source": "keep",
+      "target": "hold",
+      "label": "배정 있음"
+    },
+    {
+      "source": "keep",
+      "target": "seek",
+      "label": "배정 없음"
+    },
+    {
+      "source": "hold",
+      "target": "hold",
+      "label": "기한 근처 집중 조회·연장 성공 시 평상 간격"
+    },
+    {
+      "source": "hold",
+      "target": "seek",
+      "label": "실제 해제 확인"
+    },
+    {
+      "source": "seek",
+      "target": "hold",
+      "label": "우선순위 예약 또는 외부 배정 확인"
+    },
+    {
+      "source": "seek",
+      "target": "seek",
+      "label": "실패 재시도·장기 미배정 알림"
+    },
+    {
+      "source": "keep",
+      "target": "stop",
+      "label": "수동 중지 시 좌석 보존·인증 거절 시 종료"
+    },
+    {
+      "source": "keep",
+      "target": "end",
+      "label": "종료 시각 도달"
+    },
+    {
+      "source": "end",
+      "target": "stop",
+      "label": "취소 설정·같은 배정 번호·방·후보·미확정 모두 충족 시에만 취소 시도"
+    },
+    {
+      "source": "keep",
+      "target": "home",
+      "label": "일반 예약 시작 차단·배너로 유지 화면 복귀"
+    },
+    {
+      "source": "stop",
+      "target": "home",
+      "label": "실행 정리 후 다시 시작 가능"
+    },
+    {
+      "source": "stop",
+      "target": "notice",
+      "label": "결과에 따라 알림"
+    },
+    {
+      "source": "menu",
+      "target": "interval",
+      "label": "1~60초 저장·일반 실행 중 변경 차단"
+    },
+    {
+      "source": "menu",
+      "target": "log",
+      "label": "기록 조회·복사·비우기"
+    },
+    {
+      "source": "menu",
+      "target": "crash",
+      "label": "오류 기록이 있으면 조회·복사·비우기"
+    },
+    {
+      "source": "menu",
+      "target": "battery",
+      "label": "모바일 제한 해제 요청"
+    },
+    {
+      "source": "boot",
+      "target": "battery",
+      "label": "최초 안내"
+    },
+    {
+      "source": "boot",
+      "target": "update",
+      "label": "자동 확인·최근 새 버전 없음이면 6시간 생략"
+    },
+    {
+      "source": "menu",
+      "target": "update",
+      "label": "수동 확인"
+    },
+    {
+      "source": "update",
+      "target": "install",
+      "label": "새 버전 배너·직접 설치는 실행 중 차단"
+    },
+    {
+      "source": "install",
+      "target": "home",
+      "label": "플랫폼에 따라 파일 설치·앱 재실행 또는 다운로드 페이지"
+    },
+    {
+      "source": "login",
+      "target": "login",
+      "label": "응답 전에 학번이나 비밀번호를 바꾸면 이전 응답 무시·다시 로그인"
+    },
+    {
+      "source": "start",
+      "target": "rooms",
+      "label": "선택한 방이 새로고침 후 휴실이면 시작 차단"
+    },
+    {
+      "source": "start",
+      "target": "release",
+      "label": "서비스 준비 중에도 반납·취소 가능·확인 시 대기 중인 탐색 중지"
+    },
+    {
+      "source": "interval",
+      "target": "interval",
+      "label": "취소·숫자 아님·유한하지 않은 값은 직전 간격 유지"
+    },
+    {
+      "source": "config",
+      "target": "config",
+      "label": "유지 설정에서 연장 켜기는 설정만 저장·이미 실행 중이면 즉시 반영"
+    },
+    {
+      "source": "login",
+      "target": "start",
+      "label": "인증 응답 대기 중에는 중복 실행 차단"
+    },
+    {
+      "source": "mine",
+      "target": "mine",
+      "label": "수동 새로고침·조회 실패 재시도"
+    },
+    {
+      "source": "home",
+      "target": "stop",
+      "label": "실행 중 전체 중지"
+    },
+    {
+      "source": "home",
+      "target": "config",
+      "label": "유지 중 배너로 진입"
+    },
+    {
+      "source": "rooms",
+      "target": "rooms",
+      "label": "목록 오류 시 다시 시도"
+    },
+    {
+      "source": "login",
+      "target": "login",
+      "label": "저장 해제 시 학번만 보관·다음 자동 로그인 생략"
+    }
+  ]
+}

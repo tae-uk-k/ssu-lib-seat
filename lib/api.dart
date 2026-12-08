@@ -131,7 +131,8 @@ class Seat {
         id: j['id'] as int,
         code: '${j['code']}',
         active: j['isActive'] == true,
-        occupied: j['isOccupied'] == true,
+        // 점유 여부가 빠진 응답으로 기존 좌석을 반납하지 않는다.
+        occupied: j['isOccupied'] as bool,
         reservable: j['isReservable'] == true,
         remainingTime: (j['remainingTime'] as num?)?.toInt() ?? 0,
         chargeTime: (j['chargeTime'] as num?)?.toInt() ?? 0,
@@ -356,7 +357,8 @@ class LibApi implements LibraryApi {
     if (j['code'] == 'success.noRecord') return const [];
     if (j['success'] != true) throw SessionException('${j['code']} ${j['message']}');
     return _shape(() {
-      final list = ((j['data'] as Map?)?['list'] as List?) ?? const [];
+      // 목록 누락은 해제 증거가 아니다. 손상된 응답으로 재예약하지 않는다.
+      final list = (j['data'] as Map)['list'] as List;
       return list.map((e) => MyCharge.fromJson(e as Map<String, dynamic>)).toList();
     });
   }

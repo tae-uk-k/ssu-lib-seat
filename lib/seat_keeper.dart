@@ -12,7 +12,7 @@ import 'reservation_runner.dart';
 //  - 내 좌석을 조회해서 없으면 [ReservationRunner] 로 고른 좌석 중 비어 있는 좌석을 예약한다 (우선순위 순).
 //    예약이 취소됐거나, 도서관에 들어가지 않아 배정이 풀렸거나, 이용 시간이 끝나서 좌석이 없어졌을 때도 똑같이 다시 예약한다.
 //  - 좌석이 있으면 필요할 때만 다시 본다:
-//      · 이용 중인 좌석도 외출로 조기 해제될 수 있어 주기적으로 확인 (그 전의 연장은 자동 연장 [SeatRenewer] 가 맡는다)
+//      · 이용 중인 좌석도 외출로 조기 해제될 수 있어 주기적으로 확인하고, 만료 직전에는 더 자주 본다.
 //      · 배정만 된 좌석은 [KeepPolicy.unconfirmedPoll] 마다, 배정확정 기한 앞뒤로는 [KeepPolicy.edgePoll] 마다 본다.
 //        기한이 지나 배정이 풀리는 순간 바로 다시 잡으려는 것이다 (그 사이에 다른 사람이 앉지 않게).
 //  - 종료 시각([SeatKeeper.endAt])이 되면 멈춘다. [SeatKeeper.cancelAtEnd] 이면 배정만 된 좌석은 취소하고 마친다 (이용 중인 좌석은 그대로 둔다).
@@ -28,7 +28,6 @@ class KeepPolicy {
     this.edgeGrace = const Duration(minutes: 3),
     this.assumedCheckinWindow = const Duration(minutes: 30),
     this.confirmedPoll = const Duration(minutes: 1),
-    this.afterEnd = const Duration(seconds: 5),
     this.afterReserve = const Duration(seconds: 2),
     this.minuteLength = const Duration(minutes: 1),
     this.minWait = const Duration(milliseconds: 500),
@@ -37,7 +36,7 @@ class KeepPolicy {
     this.maxErrorBackoff = const Duration(minutes: 1),
     this.aliveEvery = const Duration(minutes: 15),
     this.troubleAfter = const Duration(minutes: 1),
-    this.maxQuickRelogins = 3,
+    this.maxQuickRelogins = 1,
     this.reloginCooldown = const Duration(minutes: 5),
   });
 
@@ -53,10 +52,7 @@ class KeepPolicy {
   /// 외출로 인한 조기 해제를 확인하는 최대 간격.
   final Duration confirmedPoll;
 
-  /// 이용 중인 좌석은 끝나는 시각 + 이만큼 뒤에 다시 본다.
-  final Duration afterEnd;
-
-  /// 예약에 성공한 뒤 내 좌석을 다시 읽기까지 (방금 예약한 좌석이 목록에 늦게 뜰 수 있다).
+  /// 새 배정을 즉시 확인한 뒤, 반영 지연이나 이용 시작을 다시 확인할 간격.
   final Duration afterReserve;
 
   /// 서버가 말하는 "남은 시간 1분"의 실제 길이. 실제 앱은 1분이고 시험에서만 줄인다.
@@ -248,6 +244,8 @@ class SeatKeeper {
   bool _troubleNotified = false;
   String _trouble = '';
   MyCharge? _held;
+  DateTime? _fastUntil;
+  int _pendingChecks = 0;
   RunStatus? _hunt;
   final _recent = <String>[];
   final _firstSeen = <int, DateTime>{}; // 예약 번호 → 이 좌석을 처음 본 시각 (기한을 모를 때 짐작에 쓴다)
@@ -299,6 +297,7 @@ class SeatKeeper {
   Future<KeepOutcome> _loop() async {
     var session = api; // null 이면 아래 루프 안에서 로그인한다 (일시적인 네트워크 오류도 재시도할 수 있게)
     var errorStreak = 0, reloginStreak = 0;
+    var refreshSession = false;
     DateTime? lastReloginAt;
     onLog('좌석 유지를 시작해요: 좌석 ${wanted.join(', ')}${endAt == null ? '' : ' · ${_clock(endAt!)}까지'}');
 
@@ -310,17 +309,40 @@ class SeatKeeper {
       var wait = policy.unconfirmedPoll;
       String? failure;
       try {
-        session ??= await login();
+        if (_stopped || _timeUp || _passedEnd) continue;
+        if (session == null || refreshSession) {
+          // 재로그인 통신이 실패해도 기존 연결은 남겨 둔다.
+          refreshSession = false;
+          session = await login();
+        }
+        if (_stopped || _timeUp || _passedEnd) continue;
         final mine = await session.myCharges();
+        if (_stopped || _timeUp || _passedEnd) continue;
         if (errorStreak > 0) onLog('서버 연결이 돌아왔어요 (좌석 유지, $errorStreak번 실패 후)');
         errorStreak = 0;
-        if (mine.isEmpty) {
+        if (mine.isNotEmpty) {
+          final justReserved = _pendingChecks > 0;
+          _pendingChecks = 0;
+          wait = _hold(mine.first);
+          if (justReserved && !mine.first.returnable && wait > policy.afterReserve) {
+            wait = _atLeast(policy.afterReserve);
+          }
+        } else if (_pendingChecks > 0) {
+          // 예약 성공과 내 좌석 목록 반영 사이에는 시차가 있다.
+          _pendingChecks--;
+          wait = _atLeast(policy.afterReserve);
+        } else {
           _noteLost();
-          final r = await _acquire(session);
+          // 예약 도중 갱신한 세션을 유지 루프도 이어 쓴다.
+          LibraryApi? refreshed;
+          final r = await _acquire(session, () async {
+            final next = await login();
+            refreshed = next;
+            return next;
+          });
+          session = refreshed ?? session;
           if (r.end != null) return r.end!;
           wait = r.wait;
-        } else {
-          wait = _hold(mine.first);
         }
         reloginStreak = 0;
       } on SessionException catch (e) {
@@ -331,7 +353,7 @@ class SeatKeeper {
           reloginStreak++;
           lastReloginAt = _now();
           onLog('로그인이 풀린 것 같아 다시 로그인합니다 (좌석 유지: ${e.message})');
-          session = null; // 다음 바퀴 맨 앞에서 로그인한다. 거절(LoginException)이면 곧바로 멈춘다
+          refreshSession = true;
           continue;
         }
         failure = e.message; // 다시 로그인해도 소용없는 상태: 서버 문제로 보고 기다린다
@@ -411,12 +433,19 @@ class SeatKeeper {
     if (_firstSeen.length > 20) _firstSeen.remove(_firstSeen.keys.first);
     _publish(KeepPhase.holding);
 
+    // 서버는 남은 시간을 분 단위로 준다. 반올림과 다음 정기 조회까지의
+    // 간격을 고려해 마지막 2분부터 자주 본다. 0분이어도 실제 해제까지 기다린다.
+    final rem = held.remainingMinutes;
+    if (previous?.id != held.id || !held.returnable || rem == null || rem > 2) {
+      _fastUntil = null;
+    }
     if (held.returnable) {
-      // 외출 시작 시각은 알 수 없다. 예정 종료 전에도 실제 해제 여부를 확인한다.
-      final rem = held.remainingMinutes;
-      if (rem == null) return _atLeast(policy.confirmedPoll);
-      final untilEnd = policy.minuteLength * rem + policy.afterEnd;
-      return _atLeast(untilEnd < policy.confirmedPoll ? untilEnd : policy.confirmedPoll);
+      if (rem != null && rem <= 2) {
+        // 같은 값이 계속 내려와도 고빈도 조회가 무한히 이어지지 않게 한다.
+        _fastUntil ??= now.add(policy.minuteLength * 2 + policy.edgeGrace);
+        if (now.isBefore(_fastUntil!)) return _atLeast(policy.edgePoll);
+      }
+      return _atLeast(policy.confirmedPoll);
     }
 
     // 배정만 된 좌석: 기한이 지나면 서버가 풀어 버린다. 기한 앞뒤로는 자주 보고 풀리는 순간 바로 다시 잡는다.
@@ -432,7 +461,7 @@ class SeatKeeper {
   }
 
   /// 좌석이 없을 때: 예약 루프로 고른 좌석 중 비는 좌석을 잡는다. 끝낼 결과(없으면 null)와 다음에 내 좌석을 다시 읽을 때까지의 대기를 돌려준다.
-  Future<({KeepOutcome? end, Duration wait})> _acquire(LibraryApi session) async {
+  Future<({KeepOutcome? end, Duration wait})> _acquire(LibraryApi session, LoginFn refresh) async {
     _hunt = null;
     _publish(KeepPhase.acquiring);
     final hunter = ReservationRunner(
@@ -440,7 +469,7 @@ class SeatKeeper {
       wanted: wanted,
       policy: runPolicy,
       api: session,
-      login: login,
+      login: refresh,
       onLog: onLog,
       onStatus: (s) {
         _hunt = s;
@@ -450,10 +479,12 @@ class SeatKeeper {
       isEnvironmentAlive: isEnvironmentAlive,
       // 좌석이 도중에 생기면(응답을 놓친 예약, 다른 곳에서 잡은 좌석) 바꾸지 않고 끝내 내 좌석 조회로 돌아간다.
       replaceExisting: true,
+      heldRecheckInterval: policy.confirmedPoll,
+      now: _now,
       confirmReplace: (_, _) async => false,
     );
     _hunter = hunter;
-    if (_stopped || _timeUp) hunter.stop();
+    if (_stopped || _timeUp || _passedEnd) hunter.stop();
     final RunOutcome out;
     try {
       out = await hunter.run();
@@ -465,6 +496,7 @@ class SeatKeeper {
     switch (out) {
       case Reserved(:final seat):
         _reserved++;
+        _pendingChecks = 2;
         _hadSeat = true; // 방금 예약했으니 갖고 있다 (내 좌석 조회에 아직 안 보여도, 곧 사라지면 사라진 것으로 센다)
         _lostAt = null;
         _troubleNotified = false;
@@ -472,7 +504,8 @@ class SeatKeeper {
         _addRecent('${seat.code}번 좌석을 예약했어요');
         onLog('${seat.code}번 좌석을 예약했어요 (이번 실행 $_reserved번째)');
         onEvent(KeepEvent(KeepEventKind.reserved, '${seat.code}번 좌석을 예약했어요.', seatCode: seat.code, count: _reserved));
-        return (end: null, wait: policy.afterReserve);
+        // 종료가 임박해도 취소 대상의 배정 번호를 확인할 수 있게 바로 조회한다.
+        return (end: null, wait: Duration.zero);
       case KeepingSeat():
         return (end: null, wait: policy.minWait); // 좌석이 이미 있다. 내 좌석을 다시 읽어 지켜본다
       case Stopped():

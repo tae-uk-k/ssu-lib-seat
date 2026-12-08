@@ -33,7 +33,7 @@ class RenewPolicy {
     this.errorBackoff = const Duration(seconds: 15),
     this.maxErrorBackoff = const Duration(minutes: 1),
     this.giveUpAfter = const Duration(hours: 2),
-    this.maxQuickRelogins = 3,
+    this.maxQuickRelogins = 1,
     this.reloginCooldown = const Duration(minutes: 5),
   });
 
@@ -212,6 +212,7 @@ class SeatRenewer {
   int _emptyPolls = 0;
   int _renewed = 0;
   int _failStreak = 0;
+  DateTime? _retryAt;
   String _lastFailure = '';
   MyCharge? _last;
   final RenewalHistory _history;
@@ -261,21 +262,24 @@ class SeatRenewer {
     var session = api; // null 이면 아래 루프 안에서 로그인한다 (일시적인 네트워크 오류도 재시도할 수 있게)
 
     var errorStreak = 0, reloginStreak = 0;
+    var refreshSession = false;
     DateTime? firstErrorAt, lastReloginAt;
     var lastError = '';
 
     while (!_stopped) {
       if (!await _alive()) return _end(RenewEndReason.environmentLost);
 
+      if (_stopped) break;
       var wait = policy.seatWait;
       String? failure;
       try {
-        session ??= await login();
+        if (session == null || refreshSession) {
+          refreshSession = false;
+          session = await login();
+          if (_stopped) break;
+        }
         final mine = await session.myCharges();
-        if (errorStreak > 0) onLog('서버 연결이 돌아왔어요 (자동 연장, $errorStreak번 실패 후)');
-        errorStreak = 0;
-        firstErrorAt = null;
-        lastError = '';
+        if (_stopped) break;
         if (mine.isEmpty) {
           final end = _noSeat();
           if (end != null) return end;
@@ -284,6 +288,10 @@ class SeatRenewer {
           _emptyPolls = 0;
           wait = await _tend(session, mine.first);
         }
+        if (errorStreak > 0) onLog('서버 연결이 돌아왔어요 (자동 연장, $errorStreak번 실패 후)');
+        errorStreak = 0;
+        firstErrorAt = null;
+        lastError = '';
         reloginStreak = 0; // 조회부터 연장까지 한 바퀴가 로그인 문제 없이 끝났을 때만 (연장이 거부되면 연달아 다시 로그인하지 않게)
       } on SessionException catch (e) {
         final canRelogin = reloginStreak < policy.maxQuickRelogins ||
@@ -293,10 +301,9 @@ class SeatRenewer {
           reloginStreak++;
           lastReloginAt = _now();
           onLog('로그인이 풀린 것 같아 다시 로그인합니다 (자동 연장: ${e.message})');
-          session = null; // 다음 바퀴 맨 앞에서 로그인한다. 거절(LoginException)이면 곧바로 멈춘다
-          continue;
+          refreshSession = true;
         }
-        failure = e.message; // 다시 로그인해도 소용없는 상태: 서버 문제로 보고 기다린다
+        failure = e.message;
       } on LoginException {
         rethrow;
       } catch (e) {
@@ -316,6 +323,7 @@ class SeatRenewer {
           onLog('서버 응답 오류 (자동 연장, $errorStreak번째): $failure. 잠시 뒤 다시 시도해요');
         }
         onStatus(_status(_last, errorStreak: errorStreak, lastError: lastError));
+        if (refreshSession) continue;
         wait = _backoff(errorStreak);
       }
       if (!await _sleepLong(wait)) return _end(RenewEndReason.environmentLost);
@@ -338,7 +346,8 @@ class SeatRenewer {
   /// 내 좌석을 보고 연장할지 정한다. 다음 조회까지 기다릴 시간을 돌려준다.
   Future<Duration> _tend(LibraryApi session, MyCharge held) async {
     _everHeld = true;
-    if (_last?.id != held.id) {
+    if (_last?.id != held.id || _last?.returnable != held.returnable) {
+      _retryAt = null;
       _failStreak = 0;
       _lastFailure = '';
     }
@@ -375,6 +384,11 @@ class SeatRenewer {
       return policy.retryAfter;
     }
 
+    // 유지 루프가 같은 배정을 발견해 깨워도 방금 거절된 연장을 중복 요청하지 않는다.
+    final retryIn = _retryAt?.difference(_now());
+    if (retryIn != null && retryIn > Duration.zero) return retryIn;
+    _retryAt = null;
+
     onLog('${held.seatCode}번 좌석 이용이 ${rem ?? '?'}분 남아 연장을 시도해요');
     String? why;
     try {
@@ -401,6 +415,7 @@ class SeatRenewer {
       return policy.minPoll; // 곧 다시 조회해서 늘어난 시간을 보여 준다
     }
     _failStreak++;
+    _retryAt = _now().add(policy.retryAfter);
     _lastFailure = why;
     onLog('연장 실패: $why. ${_fmt(policy.retryAfter)} 뒤에 다시 시도해요 (연속 $_failStreak번째)');
     onEvent(RenewEvent(RenewEventKind.failed, held, why, count: _renewed, failStreak: _failStreak, retryIn: policy.retryAfter));
@@ -502,15 +517,19 @@ class SeatRenewer {
       timer.cancel();
       if (!done.isCompleted) done.complete(true);
     };
-    return done.future.whenComplete(() {
+    return done.future.then((woke) {
       _wake = null;
+      // 타이머가 끝난 직후 들어온 깨우기 요청도 다음 대기로 넘기지 않는다.
+      final interrupted = woke || _nudged || _stopped;
       _nudged = false;
+      return interrupted;
     });
   }
 
   /// 오래 쉰다. 쉬는 동안 서버에는 묻지 않고, 백그라운드 서비스가 살아 있는지만 [RenewPolicy.maxPoll] 마다 본다.
   /// 멈추라고 하거나 깨우면 바로 돌아온다. 서비스가 끝났으면 false.
   Future<bool> _sleepLong(Duration total) async {
+    final retryIn = _retryAt?.difference(_now());
     var left = total;
     while (left > Duration.zero) {
       final step = left > policy.maxPoll ? policy.maxPoll : left;
@@ -518,6 +537,8 @@ class SeatRenewer {
       left -= step;
       if (left > Duration.zero && !await _alive()) return false;
     }
+    // 타이머가 대기 시간을 채웠다면 기기 시계가 뒤로 가도 다시 기다리지 않는다.
+    if (retryIn != null && total >= retryIn) _retryAt = null;
     return true;
   }
 }

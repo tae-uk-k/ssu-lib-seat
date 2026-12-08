@@ -25,7 +25,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 // ---------- 가짜들 ----------
 
-SeatLayout? _layout53;
+final _layout53 = SeatLayout.fromJson(
+  jsonDecode(File('assets/layouts/r53.json').readAsStringSync()) as Map<String, dynamic>,
+);
 
 class FakeLibrary implements LibraryApi {
   FakeLibrary({
@@ -38,6 +40,8 @@ class FakeLibrary implements LibraryApi {
   /// 조회할 때마다 차례로 돌려준다 (끝나면 마지막 것을 반복).
   final List<List<Seat>> script;
   final Exception? loginError;
+  Future<void> Function()? onLogin;
+  Future<List<Seat>> Function(int roomId)? onSeats;
   final Map<String, dynamic> reserveResult;
 
   /// 예약이 성공하면 내 좌석이 이 좌석으로 생긴다 (없으면 생기지 않는다).
@@ -65,6 +69,7 @@ class FakeLibrary implements LibraryApi {
   Future<void> login(String uid, String pw) async {
     logins++;
     if (loginError != null) throw loginError!;
+    await onLogin?.call();
   }
 
   @override
@@ -73,7 +78,11 @@ class FakeLibrary implements LibraryApi {
       ];
 
   @override
-  Future<List<Seat>> seats(int roomId) async => script[seatCalls++ < script.length ? seatCalls - 1 : script.length - 1];
+  Future<List<Seat>> seats(int roomId) async {
+    final i = seatCalls++;
+    if (onSeats != null) return onSeats!(roomId);
+    return script[i < script.length ? i : script.length - 1];
+  }
 
   @override
   Future<Map<String, dynamic>> reserve(int seatId) async {
@@ -365,6 +374,7 @@ class Rig {
 
   /// 53번 열람실에 홈페이지 도면이 있는 것으로 한다. 끄면 도면이 없는 열람실이라 번호 카드로 좌석을 고른다 (대부분의 시험이 이쪽이 편하다).
   final bool withMap;
+  bool layoutFails = false;
 
   /// 컴퓨터용 업데이트 안내가 연 웹 주소들.
   final openedUrls = <String>[];
@@ -380,7 +390,10 @@ class Rig {
           openedUrls.add(url);
           return true;
         },
-        layoutFor: (room) async => withMap && room == 53 ? _layout53 : null,
+        layoutFor: (room) async {
+          if (layoutFails) throw const FormatException('invalid layout');
+          return withMap && room == 53 ? _layout53 : null;
+        },
         logStore: logStore,
         installer: installer,
         quit: () async => quits++,
@@ -399,7 +412,6 @@ class Rig {
           unconfirmedPoll: Duration(milliseconds: 40),
           edgePoll: Duration(milliseconds: 10),
           confirmedPoll: Duration(milliseconds: 40),
-          afterEnd: Duration(milliseconds: 5),
           afterReserve: Duration(milliseconds: 5),
           minuteLength: Duration(milliseconds: 1),
           minWait: Duration(milliseconds: 5),
@@ -490,11 +502,6 @@ Future<void> _pickList(WidgetTester tester, List<String> codes) async {
 }
 
 void main() {
-  // 도면은 Flutter 에셋 대신 파일에서 직접 읽어 둔다. 에셋 읽기는 시험이 끝나는 순간 진행 중이면 이후 시험까지 막아 버린다.
-  setUpAll(() {
-    _layout53 = SeatLayout.fromJson(jsonDecode(File('assets/layouts/r53.json').readAsStringSync()) as Map<String, dynamic>);
-  });
-
   setUp(() {
     SharedPreferences.setMockInitialValues({'autoRenew': false}); // 자동 연장은 시험 대부분에서 끄고, 필요한 시험에서만 켠다
     PackageInfo.setMockInitialValues(
@@ -1206,6 +1213,78 @@ void main() {
     expect((await SharedPreferences.getInstance()).getInt('updateCheckedAt'), isNull); // 새 버전이 있으니 기록하지 않는다
   });
 
+  testWidgets('도면 오류 시 번호 목록으로 좌석 선택을 계속한다', (tester) async {
+    final rig = Rig(withMap: true)..layoutFails = true;
+    await _pumpApp(tester, rig);
+    await _login(tester);
+    await _pickList(tester, ['5']);
+    expect(find.textContaining('1개 선택됨'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final failure in ['세션 만료', '연결 오류', '빈 응답']) {
+    testWidgets('좌석 조회 복구: $failure 뒤 한 번만 재로그인하고 기존 순위를 보존한다', (tester) async {
+      SharedPreferences.setMockInitialValues({'sel_53': ['5', '7']});
+      final rig = Rig();
+      final api = rig.api;
+      api.onSeats = (_) async {
+        if (api.seatCalls > 1) return _seats();
+        if (failure == '빈 응답') return [];
+        if (failure == '세션 만료') throw SessionException('로그인 필요');
+        throw DioException.connectionError(requestOptions: RequestOptions(), reason: 'offline');
+      };
+      await _pumpApp(tester, rig);
+      await _login(tester);
+      expect(api.logins, 2);
+      expect(api.seatCalls, 2);
+      expect(find.textContaining('2개 선택됨'), findsOneWidget);
+      expect(api.calls, isEmpty);
+    });
+  }
+
+  testWidgets('좌석 조회 복구: 새로고침이 두 번 비어도 기존 좌석과 순위는 남긴다', (tester) async {
+    final rig = Rig(api: FakeLibrary(script: [_seats(), [], []]));
+    await _pumpApp(tester, rig);
+    await _login(tester);
+    await _pickList(tester, ['5']);
+    await tester.tap(find.byTooltip('좌석 새로고침'));
+    await _settle(tester);
+    expect(rig.api.logins, 2);
+    expect(rig.api.seatCalls, 3);
+    expect(find.textContaining('1개 선택됨'), findsOneWidget);
+    expect(find.text('5'), findsOneWidget);
+  });
+
+  testWidgets('좌석 조회 복구: 재로그인 거절은 자동 로그인을 차단하고 멈춘다', (tester) async {
+    final rig = Rig(api: FakeLibrary(script: [[]]));
+    rig.api.onLogin = () async {
+      if (rig.api.logins > 1) throw LoginException('계정 확인');
+    };
+    await _pumpApp(tester, rig);
+    await _login(tester);
+    await _settle(tester, ms: 500);
+    expect(rig.api.logins, 2);
+    expect(rig.api.seatCalls, 1);
+    expect(rig.store.data['autoLoginBlocked'], '1');
+    expect(find.widgetWithText(TextField, '비밀번호'), findsOneWidget);
+  });
+
+  testWidgets('좌석 조회 복구: 계정 변경 후 뒤늦게 실패한 조회는 재로그인하지 않는다', (tester) async {
+    final rig = Rig();
+    await _pumpApp(tester, rig);
+    await _login(tester);
+    final lateSeats = Completer<List<Seat>>();
+    rig.api.onSeats = (_) => lateSeats.future;
+    await tester.tap(find.byTooltip('좌석 새로고침'));
+    await _settle(tester);
+    await tester.tap(find.text('변경'));
+    await _settle(tester);
+    lateSeats.completeError(SessionException('만료'));
+    await _settle(tester);
+    expect(rig.api.logins, 1);
+    expect(find.textContaining('다시 로그인해 보세요'), findsNothing);
+  });
+
   // ---------- 자동 로그인 ----------
 
   /// 저장된 계정이 있는 상태로 앱을 켠다.
@@ -1289,8 +1368,8 @@ void main() {
 
   // ---------- 자동 연장 ----------
 
-  MyCharge mine({int remaining = 20, String code = '5', bool? renewable = true, List<String> methods = const [], bool inUse = true}) => MyCharge(
-        id: 900,
+  MyCharge mine({int id = 900, int remaining = 20, String code = '5', bool? renewable = true, List<String> methods = const [], bool inUse = true}) => MyCharge(
+        id: id,
         seatId: 105,
         seatCode: code,
         roomId: 53,
@@ -1662,6 +1741,17 @@ void main() {
     expect(rig.logStore.lines.any((l) => l.contains('도서관 안 확인 실패')), isTrue);
   });
 
+  testWidgets('내 좌석 조회 복구: 일시 오류 때 한 번 재로그인하지만 정상 빈 목록은 재시도하지 않는다', (tester) async {
+    final rig = Rig();
+    await _pumpApp(tester, rig);
+    await _login(tester);
+    rig.api.heldFailureOnce = ApiException('503');
+    await _openMySeat(tester);
+    expect(rig.api.logins, 2);
+    expect(rig.api.heldCalls, 3);
+    expect(find.text('지금 갖고 있는 좌석이 없어요.'), findsOneWidget);
+  });
+
   testWidgets('내 좌석: 조회가 실패하면 안내하고 다시 시도할 수 있다', (tester) async {
     final api = FakeLibrary(held: [mine(remaining: 100)])..heldFailure = ApiException('서버 오류 (HTTP 503)');
     final rig = Rig(api: api);
@@ -1912,6 +2002,30 @@ void main() {
     await (running ? _settle(tester, ms: 200) : _settleAnim(tester));
     await tester.tap(find.widgetWithText(TextButton, confirm));
     await (running ? _settle(tester, ms: 800) : _settleAnim(tester));
+  }
+
+  for (final change in ['같은 자리 새 배정', '배정 소멸', '조회 실패', '재로그인 도중 재배정']) {
+    testWidgets('반납 대상 재확인: $change 때 다른 배정에 반납 요청을 보내지 않는다', (tester) async {
+      final api = FakeLibrary(held: [mine()]);
+      final rig = Rig(api: api);
+      await _pumpApp(tester, rig);
+      await _login(tester);
+      await _openMySeat(tester);
+      switch (change) {
+        case '같은 자리 새 배정':
+          api.held[0] = mine(id: 901);
+        case '배정 소멸':
+          api.held.clear();
+        case '조회 실패':
+          api.heldFailure = ApiException('서버 오류');
+        case '재로그인 도중 재배정':
+          api.releaseScript.add({'success': false, 'code': 'error.authentication.needLogin'});
+          api.onLogin = () async { api.held[0] = mine(id: 901); };
+      }
+      await returnFromMySeat(tester);
+      expect(api.calls, change == '재로그인 도중 재배정' ? ['return:900'] : isEmpty);
+      expect(find.textContaining('새로고침'.keepWords), findsWidgets);
+    });
   }
 
   testWidgets('내 좌석 화면에서 반납하면 서버에 반납을 요청하고, 좌석이 없다고 보이고, 기록이 남는다', (tester) async {
@@ -2355,6 +2469,61 @@ void main() {
 
   bool buttonEnabled(WidgetTester tester, String label) =>
       tester.widget<ButtonStyleButton>(find.ancestor(of: find.text(label), matching: find.bySubtype<ButtonStyleButton>())).onPressed != null;
+
+  testWidgets('좌석 조회 복구: 유지 화면에서도 빈 응답 뒤 재로그인해 저장된 좌석을 불러온다', (tester) async {
+    SharedPreferences.setMockInitialValues({'keep_room': 53, 'keep_sel_53': ['5']});
+    final rig = Rig(api: FakeLibrary(script: [_seats(), [], _seats()]));
+    await _pumpApp(tester, rig);
+    await _login(tester);
+    await openKeepSeat(tester);
+    expect(rig.api.logins, 2);
+    expect(rig.api.seatCalls, 3);
+    expect(find.text('1순위 5번'), findsOneWidget);
+    expect(buttonEnabled(tester, '좌석 유지 시작'), isTrue);
+  });
+
+  testWidgets('좌석 조회 복구: 유지와 메인이 동시에 실패해도 재로그인은 한 번이다', (tester) async {
+    SharedPreferences.setMockInitialValues({'keep_room': 53, 'keep_sel_53': ['5']});
+    final rig = Rig();
+    await _pumpApp(tester, rig);
+    await _login(tester);
+    final gate = Completer<void>();
+    rig.api.onLogin = () => gate.future;
+    rig.api.onSeats = (_) async {
+      if (!gate.isCompleted) throw SessionException('만료');
+      return _seats();
+    };
+    await tester.tap(find.byTooltip('좌석 새로고침'));
+    await _settle(tester);
+    await openKeepSeat(tester, running: true);
+    gate.complete();
+    await _settle(tester, ms: 400);
+    expect(rig.api.logins, 2);
+    expect(rig.api.seatCalls, 5);
+    expect(find.text('1순위 5번'), findsOneWidget);
+  });
+
+  testWidgets('연장 거절 후 이용이 만료되면 유지가 다시 예약하고 연장도 계속한다', (tester) async {
+    SharedPreferences.setMockInitialValues({'keep_room': 53, 'keep_sel_53': ['5']});
+    final api = FakeLibrary(script: [_seats(free: {5})], held: [mine(remaining: 1)])
+      ..renewResult = {'success': false, 'message': '연장 횟수 초과'}
+      ..grantOnReserve = mine(remaining: 100);
+    final rig = Rig(api: api);
+    await _pumpApp(tester, rig);
+    await _login(tester);
+    await openKeepSeat(tester);
+    await tester.tap(find.text('좌석 유지 시작'));
+    await _settle(tester);
+    expect(api.calls, contains('renew:900'));
+    expect(api.reservedIds, isEmpty);
+    api.held.clear();
+    await _settle(tester);
+    expect(api.reservedIds, [105]);
+    expect(find.text('연장 시점을 확인하고 있어요'), findsOneWidget);
+    expect(api.calls.where((c) => c.startsWith('cancel') || c.startsWith('return')), isEmpty);
+    await tester.tap(find.text('좌석 유지 중지'));
+    await _settle(tester, ms: 400);
+  });
 
   testWidgets('좌석 유지: 로그인 전에는 로그인하라고 알린다', (tester) async {
     final rig = Rig(api: FakeLibrary(script: [_seats(free: {5})]));

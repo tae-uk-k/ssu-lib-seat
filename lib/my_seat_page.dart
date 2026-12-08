@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'api.dart';
 import 'auto_renewer.dart';
+import 'seat_keeper.dart' show KeepPhase, KeepStatus;
 import 'widgets.dart';
 
 /// 자동 연장이 지금 어떤 상태인지. 내 좌석 화면과 메인 화면이 같은 말로 보여 주려고 한곳에 모았다.
@@ -37,11 +38,13 @@ class RenewView {
   final RenewStatus? status;
 }
 
-/// 시각을 "14:05" 로. [base] 와 날짜가 다르면 "내일 00:10" 으로 적는다 (자정을 넘는 종료·연장 시각이 오늘인지 헷갈리지 않게).
+/// 오늘은 시각만, 내일은 '내일', 그 밖의 날짜는 월·일을 표시한다.
 String clockText(DateTime t, {DateTime? base}) {
   final hm = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
   final sameDay = base == null || (t.year == base.year && t.month == base.month && t.day == base.day);
-  return sameDay ? hm : '내일 $hm';
+  if (sameDay) return hm;
+  final tomorrow = DateTime.utc(base.year, base.month, base.day + 1);
+  return DateTime.utc(t.year, t.month, t.day) == tomorrow ? '내일 $hm' : '${t.month}월 ${t.day}일 $hm';
 }
 
 /// 연장이 언제 시작되는지 한 줄로. 모르면 null.
@@ -68,6 +71,7 @@ class MySeatPage extends StatefulWidget {
     required this.loggedIn,
     required this.load,
     required this.view,
+    this.keepStatus,
     required this.onToggle,
     required this.onStart,
     required this.onLogin,
@@ -80,6 +84,7 @@ class MySeatPage extends StatefulWidget {
   /// 서버에서 내 좌석을 읽어 온다. 실패하면 예외를 던진다.
   final Future<List<MyCharge>> Function() load;
   final RenewView view;
+  final KeepStatus? keepStatus;
 
   /// 자동 연장 스위치를 바꿨다.
   final void Function(bool on) onToggle;
@@ -106,6 +111,10 @@ class _MySeatPageState extends State<MySeatPage> {
   DateTime? _at; // _charges 를 확인한 시각
   Object? _error;
   bool _loading = false;
+  int _request = 0;
+  int _session = 0;
+  int _arrivalRequest = 0;
+  int? _returnErrorId;
   int? _returningId; // 반납을 요청하고 기다리는 중인 좌석 (예약 번호)
   String? _returnError; // 마지막 반납 시도가 실패한 이유
   bool _arriving = false; // 도서관 안 확인을 요청하고 기다리는 중
@@ -122,44 +131,87 @@ class _MySeatPageState extends State<MySeatPage> {
   @override
   void didUpdateWidget(MySeatPage old) {
     super.didUpdateWidget(old);
-    if (!old.loggedIn && widget.loggedIn) _refresh();
-    // 연장 루프가 더 최근에 확인한 내용이 있으면 그걸 쓴다 (따로 조회하지 않아도 화면이 최신으로 유지된다).
-    final st = widget.view.status;
-    if (st != null && (_at == null || st.checkedAt.isAfter(_at!))) {
-      _charges = st.held == null ? const [] : [st.held!];
-      _at = st.checkedAt;
+    if (!widget.loggedIn) {
+      ++_session;
+      ++_arrivalRequest;
+      _arriving = false;
+      _returningId = null;
+      ++_request;
+      _loading = false;
+      _charges = null;
+      _at = null;
       _error = null;
+      _returnError = null;
+      _arrival = null;
+      _arrivalAt = null;
+      _arrivalError = null;
+      return;
+    }
+    if (!old.loggedIn) _refresh();
+    final renew = widget.view.status;
+    if (widget.view.active && renew != null && renew != old.view.status && renew.errorStreak == 0) {
+      _acceptSnapshot(renew.checkedAt, renew.held);
+    }
+    final keep = widget.keepStatus;
+    // 빈자리 탐색 중간 보고는 열람실 목록만 조회하므로 내 배정의 최신 상태로 쓰지 않는다.
+    if (keep != null && keep != old.keepStatus &&
+        (keep.phase == KeepPhase.holding || (keep.phase == KeepPhase.acquiring && keep.hunt == null))) {
+      _acceptSnapshot(keep.checkedAt, keep.held);
     }
   }
 
+  void _acceptSnapshot(DateTime checkedAt, MyCharge? held) {
+    if (_at != null && !checkedAt.isAfter(_at!)) return;
+    ++_request; // 먼저 시작한 수동 조회가 나중에 도착해도 새 배정을 덮지 않게 한다.
+    _loading = false;
+    _replaceCharges(held == null ? const [] : [held]);
+    _at = checkedAt;
+    _error = null;
+  }
+
+  void _replaceCharges(List<MyCharge> list) {
+    if (_charges?.firstOrNull?.roomId != list.firstOrNull?.roomId) {
+      ++_arrivalRequest;
+      _arriving = false;
+      _arrival = null;
+      _arrivalAt = null;
+      _arrivalError = null;
+    }
+    if (!list.any((c) => c.id == _returnErrorId)) _returnError = null;
+    _charges = list;
+  }
+
   Future<void> _refresh() async {
-    if (_loading) return;
+    if (_loading || !widget.loggedIn) return;
+    final request = ++_request;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final list = await widget.load();
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
-        _charges = list;
+        _replaceCharges(list);
         _at = DateTime.now();
       });
     } catch (e) {
-      if (mounted) setState(() => _error = e);
+      if (mounted && request == _request) setState(() => _error = e);
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && request == _request) setState(() => _loading = false);
     }
   }
 
   /// 되돌릴 수 없는 일이라 한 번 더 묻고, 확인하면 반납한다. 성공하면 목록을 다시 읽어 온다.
   Future<void> _confirmReturn(MyCharge c) async {
+    final session = _session;
     final inUse = c.returnable;
     final label = c.roomName.isEmpty ? '${c.seatCode}번 좌석' : '${c.roomName} ${c.seatCode}번 좌석';
     final scheme = Theme.of(context).colorScheme;
     final ok = await showDialog<bool>(
       context: context,
       builder: (d) => AlertDialog(
+        scrollable: true,
         title: Text(inUse ? '좌석을 반납할까요?' : '좌석 배정을 취소할까요?'),
         content: Text(
             (inUse
@@ -178,39 +230,55 @@ class _MySeatPageState extends State<MySeatPage> {
         ],
       ),
     );
-    if (ok != true || !mounted) return;
+    if (ok != true || !mounted || session != _session || _returningId != null) return;
+    if (_charges?.any((s) => s.id == c.id && s.seatId == c.seatId && s.returnable == inUse) != true) return;
     setState(() {
       _returningId = c.id;
       _returnError = null;
     });
-    final why = await widget.onReturn(c);
-    if (!mounted) return;
+    String? why;
+    try {
+      why = await widget.onReturn(c);
+    } catch (_) {
+      why = '처리 결과를 확인하지 못했어요. 내 좌석을 새로고침해 주세요.';
+    }
+    if (!mounted || session != _session) return;
     setState(() {
       _returningId = null;
+      _returnErrorId = c.id;
       _returnError = why;
+      if (why == null) {
+        // 반납 전에 시작한 조회는 무효화하고 반납한 배정만 제거한다.
+        ++_request;
+        _loading = false;
+        _replaceCharges(_charges!.where((s) => s.id != c.id).toList());
+      }
     });
     if (why == null) await _refresh(); // 반납됐으니 목록을 다시 읽어 "갖고 있는 좌석이 없어요"가 보이게
   }
 
   /// 서버에 도서관 안에 와 있는지 묻는다. 읽기만 하는 요청이라 눌러도 좌석·예약에는 아무 영향이 없다.
   Future<void> _checkArrival() async {
-    if (_arriving) return;
+    if (_arriving || !widget.loggedIn) return;
+    final request = ++_arrivalRequest;
     setState(() {
       _arriving = true;
+      _arrival = null;
+      _arrivalAt = null;
       _arrivalError = null;
     });
     try {
       final room = (_charges != null && _charges!.isNotEmpty) ? _charges!.first.roomId : null;
       final r = await widget.onCheckArrival(room);
-      if (!mounted) return;
+      if (!mounted || request != _arrivalRequest) return;
       setState(() {
         _arrival = r;
         _arrivalAt = DateTime.now();
       });
     } catch (e) {
-      if (mounted) setState(() => _arrivalError = e);
+      if (mounted && request == _arrivalRequest) setState(() => _arrivalError = e);
     } finally {
-      if (mounted) setState(() => _arriving = false);
+      if (mounted && request == _arrivalRequest) setState(() => _arriving = false);
     }
   }
 
@@ -281,7 +349,7 @@ class _MySeatPageState extends State<MySeatPage> {
       );
     }
     final charges = _charges;
-    if (_error != null && charges == null) {
+    if (_error != null && (charges == null || charges.isEmpty)) {
       return _box(
         context,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -309,7 +377,7 @@ class _MySeatPageState extends State<MySeatPage> {
       if (_error != null)
         Padding(
           padding: const EdgeInsets.only(top: 8),
-          child: Text('${_errorText(_error!)} (아래는 마지막으로 확인한 내용이에요)', style: TextStyle(fontSize: 12.5, color: scheme.error)),
+          child: Text('${_errorText(_error!)} (위는 마지막으로 확인한 내용이에요)', style: TextStyle(fontSize: 12.5, color: scheme.error)),
         ),
     ]);
   }
@@ -332,10 +400,8 @@ class _MySeatPageState extends State<MySeatPage> {
       child: _box(
         context,
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Icon(Icons.event_seat, color: scheme.primary),
-            const SizedBox(width: 10),
-            Expanded(child: Text(label, style: const TextStyle(fontSize: 20, height: 1.4, fontWeight: FontWeight.bold))),
+          Wrap(spacing: 12, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            Text(label, style: const TextStyle(fontSize: 20, height: 1.4, fontWeight: FontWeight.bold)),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
               decoration: BoxDecoration(
@@ -382,7 +448,7 @@ class _MySeatPageState extends State<MySeatPage> {
               label: Text(_returningId == c.id ? (inUse ? '반납하는 중…' : '취소하는 중…') : (inUse ? '반납하기' : '배정 취소하기')),
             ),
           ),
-          if (_returnError != null)
+          if (_returnError != null && _returnErrorId == c.id)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(_returnError!.keepWords,
@@ -408,11 +474,18 @@ class _MySeatPageState extends State<MySeatPage> {
           shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
           secondary: Icon(Icons.autorenew, color: scheme.primary),
           title: const Text('자동 연장', style: TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: Text(
-              '이용 종료 ${v.threshold.inMinutes}분 전까지는 조회하지 않고, 그때부터 연장해요. 안 되면 ${v.retryAfter.inMinutes}분 뒤 다시 시도해요.'.keepWords,
-              style: TextStyle(fontSize: 12, height: 1.35, color: scheme.onSurfaceVariant)),
           value: v.enabled,
           onChanged: widget.onToggle,
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              '종료 ${v.threshold.inMinutes}분 전부터 연장을 시도해요. 실패하면 ${v.retryAfter.inMinutes}분 뒤 다시 시도해요.'.keepWords,
+              style: TextStyle(fontSize: 14, height: 1.45, color: scheme.onSurfaceVariant),
+            ),
+          ),
         ),
         const Divider(height: 1),
         Padding(padding: const EdgeInsets.all(16), child: _renewStatus(context)),

@@ -30,28 +30,34 @@ class SeatCanvas extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ranks = {for (var i = 0; i < selected.length; i++) selected[i]: i};
-    return SizedBox(
-      width: layout.width,
-      height: layout.height,
-      child: Stack(clipBehavior: Clip.none, children: [
-        for (final b in layout.boxes) _box(b),
-        for (final t in layout.texts)
-          Positioned(
-            left: t.x,
-            top: t.y,
-            child: Text(
-              t.text,
-              softWrap: false,
-              style: TextStyle(
-                fontSize: t.fontSize,
-                height: 1.1,
-                color: t.color,
-                fontWeight: t.bold ? FontWeight.bold : FontWeight.normal,
+    // 고정 좌표 도면은 글자와 좌석을 함께 확대한다.
+    return MediaQuery.withNoTextScaling(
+      child: SizedBox(
+        width: layout.width,
+        height: layout.height,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            for (final b in layout.boxes) _box(b),
+            for (final t in layout.texts)
+              Positioned(
+                left: t.x,
+                top: t.y,
+                child: Text(
+                  t.text,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontSize: t.fontSize,
+                    height: 1.1,
+                    color: t.color,
+                    fontWeight: t.bold ? FontWeight.bold : FontWeight.normal,
+                  ),
+                ),
               ),
-            ),
-          ),
-        for (final s in layout.seats) _tile(s, ranks),
-      ]),
+            for (final s in layout.seats) _tile(s, ranks),
+          ],
+        ),
+      ),
     );
   }
 
@@ -108,6 +114,7 @@ class SeatCanvas extends StatelessWidget {
       fg = seat != null && seat.active ? const Color(0xFF4E5968) : layout.disabledFg;
     }
     final tap = onTap;
+    final activate = tap != null && seat != null && seat.active ? () => tap(seat) : null;
     return Positioned(
       left: ls.x,
       top: ls.y,
@@ -124,12 +131,17 @@ class SeatCanvas extends StatelessWidget {
                 if (remain != null) '${longRemaining(remain)} 남음',
                 if (order >= 0) '${order + 1}순위',
               ].join(', '),
-        selected: order >= 0,
-        button: tap != null && seat != null && seat.active,
-        onTap: tap != null && seat != null && seat.active ? () => tap(seat) : null,
+        selected: seat == null ? null : order >= 0,
+        button: activate != null,
+        onTapHint: activate == null
+            ? null
+            : order >= 0
+            ? '선택 해제'
+            : '좌석 선택',
+        onTap: activate,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: tap != null && seat != null && seat.active ? () => tap(seat) : null,
+          onTap: activate,
           child: Stack(
             clipBehavior: Clip.none,
             children: [
@@ -209,7 +221,6 @@ class SeatCanvas extends StatelessWidget {
       ),
     );
   }
-
 }
 
 /// 메인 화면용 도면 미리보기. 도면 전체를 한눈에 보여 주고, 누르면 [onOpen] 으로 크게 연다.
@@ -236,6 +247,8 @@ class SeatMapPreview extends StatelessWidget {
     return Semantics(
       button: true,
       label: '좌석 도면. 눌러서 크게 보기',
+      excludeSemantics: true,
+      onTap: onOpen,
       child: GestureDetector(
         onTap: onOpen,
         child: Container(
@@ -250,7 +263,9 @@ class SeatMapPreview extends StatelessWidget {
             aspectRatio: layout.width / layout.height,
             child: FittedBox(
               fit: BoxFit.contain,
-              child: IgnorePointer(child: SeatCanvas(layout: layout, seats: seats, selected: selected, mine: mine)),
+              child: IgnorePointer(
+                child: SeatCanvas(layout: layout, seats: seats, selected: selected, mine: mine),
+              ),
             ),
           ),
         ),
@@ -275,7 +290,7 @@ class SeatMapView extends StatefulWidget {
   final SeatLayout layout;
   final List<Seat> seats;
   final List<String> selected;
-  final void Function(Seat) onTap;
+  final void Function(Seat)? onTap;
   final String? mine;
 
   /// 처음 확대 배율. 좌석을 누르기 쉬운 크기로 시작한다 (도면이 더 작게 맞으면 그 크기).
@@ -304,9 +319,7 @@ class _SeatMapViewState extends State<SeatMapView> {
   Rect get _bounds {
     final l = widget.layout;
     if (l.seats.isEmpty) return Rect.fromLTWH(0, 0, l.width, l.height);
-    return l.seats
-        .map((s) => Rect.fromLTWH(s.x, s.y, s.w, s.h))
-        .reduce((a, b) => a.expandToInclude(b));
+    return l.seats.map((s) => Rect.fromLTWH(s.x, s.y, s.w, s.h)).reduce((a, b) => a.expandToInclude(b));
   }
 
   // 주의: z 배율도 s 로 맞춘다. 1 로 두면 getMaxScaleOnAxis() 가 s<1 일 때 1 을 돌려줘
@@ -317,8 +330,8 @@ class _SeatMapViewState extends State<SeatMapView> {
     final b = _bounds;
     final fit = ((v.width - 2 * _pad) / b.width).clamp(_minScale, _maxScale);
     final s = fit < widget.initialScale ? widget.initialScale : fit;
-    _ctrl.value = Matrix4.translationValues(-(b.left - _pad) * s, -(b.top - _pad) * s, 0) *
-        Matrix4.diagonal3Values(s, s, s);
+    _ctrl.value =
+        Matrix4.translationValues(-(b.left - _pad) * s, -(b.top - _pad) * s, 0) * Matrix4.diagonal3Values(s, s, s);
   }
 
   /// 좌석 영역 전체가 한눈에 들어오게 맞춘다.
@@ -347,7 +360,8 @@ class _SeatMapViewState extends State<SeatMapView> {
     final target = (cur * factor).clamp(_minScale, _maxScale);
     final k = target / cur;
     final cx = _viewport.width / 2, cy = _viewport.height / 2;
-    final around = Matrix4.translationValues(cx, cy, 0) *
+    final around =
+        Matrix4.translationValues(cx, cy, 0) *
         Matrix4.diagonal3Values(k, k, k) *
         Matrix4.translationValues(-cx, -cy, 0);
     _ctrl.value = around * _ctrl.value;
@@ -355,61 +369,69 @@ class _SeatMapViewState extends State<SeatMapView> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(builder: (context, c) {
-      final size = Size(c.maxWidth, c.maxHeight);
-      _viewport = size;
-      if (!_placed) {
-        _placed = true;
-        _place(size);
-      }
-      return Stack(children: [
-        Positioned.fill(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: ColoredBox(
-              color: Colors.white,
-              child: InteractiveViewer(
-                transformationController: _ctrl,
-                constrained: false,
-                minScale: _minScale,
-                maxScale: _maxScale,
-                boundaryMargin: const EdgeInsets.all(60),
-                child: SeatCanvas(
-                  layout: widget.layout,
-                  seats: widget.seats,
-                  selected: widget.selected,
-                  mine: widget.mine,
-                  onTap: widget.onTap,
+    return LayoutBuilder(
+      builder: (context, c) {
+        final size = Size(c.maxWidth, c.maxHeight);
+        _viewport = size;
+        if (!_placed) {
+          _placed = true;
+          _place(size);
+        }
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: ColoredBox(
+                  color: Colors.white,
+                  child: InteractiveViewer(
+                    transformationController: _ctrl,
+                    constrained: false,
+                    minScale: _minScale,
+                    maxScale: _maxScale,
+                    boundaryMargin: const EdgeInsets.all(60),
+                    child: SeatCanvas(
+                      layout: widget.layout,
+                      seats: widget.seats,
+                      selected: widget.selected,
+                      mine: widget.mine,
+                      onTap: widget.onTap,
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ),
-        Positioned(
-          right: 8,
-          bottom: 8,
-          child: Flex(direction: size.height < 180 ? Axis.horizontal : Axis.vertical, spacing: 6, children: [
-            _zoomButton(Icons.add, '확대', () => _zoom(1.3)),
-            _zoomButton(Icons.remove, '축소', () => _zoom(1 / 1.3)),
-            _zoomButton(Icons.fit_screen, '전체 보기', _fit),
-          ]),
-        ),
-      ]);
-    });
+            Positioned(
+              right: 8,
+              bottom: 8,
+              child: Flex(
+                direction: size.height < 180 ? Axis.horizontal : Axis.vertical,
+                spacing: 6,
+                children: [
+                  _zoomButton(Icons.add, '확대', () => _zoom(1.3)),
+                  _zoomButton(Icons.remove, '축소', () => _zoom(1 / 1.3)),
+                  _zoomButton(Icons.fit_screen, '전체 보기', _fit),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Widget _zoomButton(IconData icon, String tip, VoidCallback onPressed) => Material(
-        color: Colors.white,
-        shape: const CircleBorder(side: BorderSide(color: Color(0xFFCFCFD6))),
-        child: IconButton(
-          tooltip: tip,
-          iconSize: 20,
-          constraints: const BoxConstraints.tightFor(width: 38, height: 38),
-          padding: EdgeInsets.zero,
-          onPressed: onPressed,
-          icon: Icon(icon),
-        ),
-      );
+    color: Colors.white,
+    shape: const CircleBorder(side: BorderSide(color: Color(0xFFCFCFD6))),
+    child: IconButton(
+      tooltip: tip,
+      iconSize: 20,
+      constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+      padding: EdgeInsets.zero,
+      onPressed: onPressed,
+      icon: Icon(icon),
+    ),
+  );
 }
 
 /// 도면 범례. 홈페이지에서 읽은 구역 색에 "선택" 표시를 더한다. [showMine] 이면 "내 좌석"도 보인다.
@@ -421,24 +443,31 @@ class SeatMapLegend extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget item(Color bg, Color border, String label) => Row(mainAxisSize: MainAxisSize.min, children: [
-          Container(
-            width: 14,
-            height: 14,
-            decoration: BoxDecoration(
-              color: bg,
-              border: Border.all(color: border),
-              borderRadius: BorderRadius.circular(3),
-            ),
+    Widget item(Color bg, Color border, String label) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 14,
+          height: 14,
+          decoration: BoxDecoration(
+            color: bg,
+            border: Border.all(color: border),
+            borderRadius: BorderRadius.circular(3),
           ),
-          const SizedBox(width: 5),
-          Text(label, style: const TextStyle(fontSize: 12.5)),
-        ]);
-    return Wrap(spacing: 14, runSpacing: 6, children: [
-      for (final l in layout.legend) item(l.bg, l.border, l.label),
-      item(kPicked, kPicked, '내가 고른 좌석'),
-      if (showMine) item(kMineBg, kMineBorder, '내가 예약한 좌석'),
-    ]);
+        ),
+        const SizedBox(width: 5),
+        Flexible(child: Text(label, style: const TextStyle(fontSize: 13))),
+      ],
+    );
+    return Wrap(
+      spacing: 14,
+      runSpacing: 6,
+      children: [
+        for (final l in layout.legend) item(l.bg, l.border, l.label),
+        item(kPicked, kPicked, '내가 고른 좌석'),
+        if (showMine) item(kMineBg, kMineBorder, '내가 예약한 좌석'),
+      ],
+    );
   }
 }
 
@@ -459,7 +488,7 @@ class SeatMapPage extends StatefulWidget {
   final SeatLayout layout;
   final List<Seat> seats;
   final List<String> selected;
-  final void Function(Seat) onTap;
+  final void Function(Seat)? onTap;
 
   /// 이 열람실에서 내가 갖고 있는 좌석 번호 (없으면 null).
   final String? mine;
@@ -488,27 +517,31 @@ class _SeatMapPageState extends State<SeatMapPage> {
     final mine = widget.mine;
     final onClear = widget.onClear;
     final title = widget.title;
+    final scaler = MediaQuery.textScalerOf(context);
+    final compact = MediaQuery.sizeOf(context).width < 340 || scaler.scale(16) > 20;
+    final room = Text(
+      title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.normal,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+    );
+    final count = Text(
+      '${selected.length}개 선택',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+    );
     return Scaffold(
       appBar: AppBar(
-        // 위 줄에 고른 개수, 아래 줄에 열람실 이름 (이름이 길어도 오른쪽 버튼과 겹치지 않게 줄여서 보인다).
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('${selected.length}개 선택', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.normal,
-                color: Theme.of(context).colorScheme.outline,
-              ),
-            ),
-          ],
-        ),
+        toolbarHeight: math.max(64, scaler.scale(16) * 2),
+        title: compact ? room : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [count, room]),
         actions: [
-          if (onClear != null) TextButton(onPressed: selected.isEmpty ? null : onClear, child: const Text('모두 해제')),
+          if (!compact && onClear != null)
+            TextButton(onPressed: selected.isEmpty ? null : onClear, child: const Text('모두 해제')),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton(
@@ -528,6 +561,14 @@ class _SeatMapPageState extends State<SeatMapPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (compact)
+                Row(
+                  children: [
+                    Expanded(child: count),
+                    if (onClear != null)
+                      TextButton(onPressed: selected.isEmpty ? null : onClear, child: const Text('모두 해제')),
+                  ],
+                ),
               ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .18),
                 child: SingleChildScrollView(
@@ -547,7 +588,7 @@ class _SeatMapPageState extends State<SeatMapPage> {
               ),
               if (selected.isNotEmpty)
                 SizedBox(
-                  height: 64,
+                  height: math.max(64, scaler.scale(14) * 1.6 + 24),
                   child: Scrollbar(
                     controller: _strip,
                     child: ListView.separated(
@@ -555,21 +596,40 @@ class _SeatMapPageState extends State<SeatMapPage> {
                       scrollDirection: Axis.horizontal,
                       itemCount: selected.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (context, i) => Center(
-                        child: Tooltip(
-                          message: '${selected[i]}번 위치 보기',
-                          child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              backgroundColor: Colors.white,
-                              foregroundColor: i == 0 ? Theme.of(context).colorScheme.primary : const Color(0xFF333D4B),
-                              padding: const EdgeInsets.symmetric(horizontal: 12),
-                            ),
-                            onPressed: () => _map.currentState?.focusSeat(selected[i]),
-                            icon: const Icon(Icons.center_focus_strong, size: 17),
-                            label: Text('${i + 1}순위 ${selected[i]}번'),
+                      itemBuilder: (context, i) {
+                        final code = selected[i];
+                        final seat = widget.seats.where((s) => s.code == code).firstOrNull;
+                        return Center(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Tooltip(
+                                message: '$code번 위치 보기',
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    backgroundColor: Colors.white,
+                                    foregroundColor: i == 0
+                                        ? Theme.of(context).colorScheme.primary
+                                        : const Color(0xFF333D4B),
+                                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                                  ),
+                                  onPressed: seat == null ? null : () => _map.currentState?.focusSeat(code),
+                                  icon: const Icon(Icons.center_focus_strong, size: 17),
+                                  label: Text('${i + 1}순위 $code번'),
+                                ),
+                              ),
+                              if (onClear != null && seat != null && widget.onTap != null)
+                                IconButton(
+                                  tooltip: '$code번 선택 해제',
+                                  icon: const Icon(Icons.close, size: 20),
+                                  onPressed: () {
+                                    if (widget.selected.contains(code)) widget.onTap?.call(seat);
+                                  },
+                                ),
+                            ],
                           ),
-                        ),
-                      ),
+                        );
+                      },
                     ),
                   ),
                 ),

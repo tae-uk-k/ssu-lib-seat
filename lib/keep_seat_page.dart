@@ -1,5 +1,3 @@
-import 'dart:async' show unawaited;
-
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -74,7 +72,7 @@ class KeepSettings {
         return now.add(Duration(minutes: endMinutes));
       case KeepEndMode.clock:
         final today = DateTime(now.year, now.month, now.day, endHour, endMinute);
-        return today.isAfter(now.add(const Duration(minutes: 1))) ? today : today.add(const Duration(days: 1));
+        return today.isAfter(now) ? today : DateTime(now.year, now.month, now.day + 1, endHour, endMinute);
     }
   }
 
@@ -197,27 +195,54 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
   List<Seat>? _seats; // 고른 열람실의 좌석 (API 순서)
   SeatLayout? _layout;
   int _roomRequest = 0;
+  int _selectionRequest = 0;
   bool _loadingSeats = false;
   String? _seatsError;
   bool _loadingMine = false; // "내 좌석 선택" 으로 서버에서 읽어 오는 중
   String? _mineNote; // 마지막 "내 좌석 선택" 결과 한 줄
   bool _mineNoteBad = false;
+  bool _starting = false;
+  bool _stopping = false;
 
   @override
   void initState() {
     super.initState();
-    if (widget.loggedIn && _s.roomId != null) _loadRoom(_s.roomId!);
+    if (widget.loggedIn && !widget.running && _s.roomId != null) _loadRoom(_s.roomId!);
   }
 
   @override
   void didUpdateWidget(KeepSeatPage old) {
     super.didUpdateWidget(old);
-    if (!old.loggedIn && widget.loggedIn && _s.roomId != null && _seats == null) _loadRoom(_s.roomId!);
+    if (old.loggedIn == widget.loggedIn && old.running == widget.running) return;
+    ++_roomRequest;
+    ++_selectionRequest;
+    _stopping = false;
+    _loadingMine = false;
+    _loadingSeats = false;
+    _mineNote = null;
+    _seatsError = null;
+    _layout = null;
+    _seats = null;
+    if (widget.loggedIn && !widget.running && _s.roomId != null) _loadRoom(_s.roomId!);
   }
 
   void _change(KeepSettings next) {
     setState(() => _s = next);
     widget.onSave(next);
+  }
+
+  Future<SeatLayout?> _optionalLayout(int roomId) async {
+    try {
+      return await widget.loadLayout(roomId);
+    } catch (_) {
+      return null; // 도면을 읽지 못해도 번호 목록으로 고를 수 있다.
+    }
+  }
+
+  Future<(SeatLayout?, List<Seat>)> _readRoom(int roomId) async {
+    final result = await (_optionalLayout(roomId), widget.loadSeats(roomId)).wait;
+    if (result.$2.isEmpty) throw StateError('좌석 목록이 비어 있어요.');
+    return result;
   }
 
   Future<void> _loadRoom(int roomId) async {
@@ -227,13 +252,13 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
       _seatsError = null;
     });
     try {
-      final (layout, seats) = await (widget.loadLayout(roomId), widget.loadSeats(roomId)).wait;
+      final (layout, seats) = await _readRoom(roomId);
       if (!mounted || request != _roomRequest || _s.roomId != roomId) return;
-      final codes = seats.map((s) => s.code).toSet();
+      final codes = seats.where((s) => s.active).map((s) => s.code).toSet();
       setState(() {
         _layout = layout;
         _seats = seats;
-        _s = _s.copyWith(seats: _s.seats.where(codes.contains).toList());
+        _s = _s.copyWith(seats: _s.seats.where(codes.contains).toSet().toList());
       });
     } catch (e) {
       if (mounted && request == _roomRequest && _s.roomId == roomId) setState(() => _seatsError = '좌석을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.');
@@ -244,7 +269,8 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
 
   /// 지금 내가 예약해 갖고 있는 좌석을 1순위로 고른다. 그 좌석이 다른 열람실에 있으면 열람실도 그 방으로 바꾸고 이 좌석만 고른다.
   Future<void> _pickMine() async {
-    if (_loadingMine) return;
+    if (_loadingMine || _loadingSeats) return;
+    final request = ++_selectionRequest;
     setState(() {
       _loadingMine = true;
       _mineNote = null;
@@ -253,7 +279,7 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
     var bad = false;
     try {
       final list = await widget.loadMine();
-      if (!mounted) return;
+      if (!mounted || request != _selectionRequest) return;
       if (list.isEmpty) {
         note = '지금 갖고 있는 좌석이 없어요.';
         bad = true;
@@ -264,20 +290,28 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
         if (roomId == null || !widget.rooms.any((r) => r.id == roomId)) {
           note = '$label은 여기서 고를 수 없는 열람실이에요.';
           bad = true;
-        } else if (roomId != _s.roomId) {
-          // 다른 열람실의 좌석이다: 그 열람실로 바꾸고 이 좌석만 고른다 (이전 열람실의 선택은 그 열람실에 저장돼 있다).
-          setState(() {
-            _seats = null;
-            _layout = null;
-            _seatsError = null;
-          });
-          _change(_s.copyWith(roomId: roomId, seats: [c.seatCode]));
-          unawaited(_loadRoom(roomId));
-          note = '${c.roomName.isEmpty ? '열람실' : c.roomName}으로 바꾸고 ${c.seatCode}번 좌석을 골랐어요.';
         } else {
-          final next = [c.seatCode, ..._s.seats.where((x) => x != c.seatCode)];
-          _change(_s.copyWith(seats: next));
-          note = '${c.seatCode}번 좌석을 1순위로 골랐어요.';
+          // 다른 방으로 넘어가기 전에 목록과 좌석을 검증한다. 실패하면 기존 선택을 보존한다.
+          final switching = roomId != _s.roomId;
+          final cached = _seats;
+          final (layout, seats) = switching || cached == null || !cached.any((s) => s.code == c.seatCode)
+              ? await _readRoom(roomId)
+              : (_layout, cached);
+          if (!mounted || request != _selectionRequest) return;
+          if (!seats.any((s) => s.code == c.seatCode && s.active)) {
+            note = '$label을 이 열람실에서 고를 수 없어요.';
+            bad = true;
+          } else {
+            _layout = layout;
+            _seats = seats;
+            _seatsError = null;
+            final codes = seats.where((s) => s.active).map((s) => s.code).toSet();
+            final next = [c.seatCode, if (!switching) ..._s.seats.where((x) => x != c.seatCode && codes.contains(x))];
+            _change(_s.copyWith(roomId: roomId, seats: next));
+            note = switching
+                ? '${c.roomName.isEmpty ? '열람실' : c.roomName}으로 바꾸고 ${c.seatCode}번 좌석을 골랐어요.'
+                : '${c.seatCode}번 좌석을 1순위로 골랐어요.';
+          }
         }
       }
     } on LoginException {
@@ -290,7 +324,7 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
       note = '내 좌석을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.';
       bad = true;
     }
-    if (!mounted) return;
+    if (!mounted || request != _selectionRequest) return;
     setState(() {
       _loadingMine = false;
       _mineNote = note;
@@ -300,30 +334,46 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
 
   Future<void> _pickRoom(Room r) async {
     if (r.id == _s.roomId) return;
-    final saved = await KeepSettings.savedSeats(r.id);
-    if (!mounted) return;
+    final request = ++_selectionRequest;
+    ++_roomRequest;
     setState(() {
+      _s = _s.copyWith(roomId: r.id, seats: const []);
+      _loadingSeats = true;
+      _loadingMine = false;
+      _mineNote = null;
       _seats = null;
       _layout = null;
       _seatsError = null;
     });
+    final saved = await KeepSettings.savedSeats(r.id);
+    if (!mounted || request != _selectionRequest) return;
     _change(_s.copyWith(roomId: r.id, seats: saved));
     if (widget.loggedIn) await _loadRoom(r.id);
   }
 
-  void _toggleSeat(Seat s, [void Function()? refresh]) {
-    final next = List<String>.of(_s.seats);
-    if (!next.remove(s.code)) next.add(s.code);
-    _change(_s.copyWith(seats: next));
-    refresh?.call();
-  }
-
   Future<void> _pickSeats() async {
+    final request = ++_selectionRequest;
+    setState(() {
+      _loadingMine = false;
+      _mineNote = null;
+    });
     final seats = _seats;
     final room = _s.roomId;
     if (seats == null || room == null) return;
     final title = widget.rooms.where((r) => r.id == room).map((r) => r.name).firstOrNull ?? '좌석 고르기';
     final layout = _layout;
+    void select(List<String> next, StateSetter refresh) {
+      if (!mounted || request != _selectionRequest) return;
+      _change(_s.copyWith(seats: next));
+      refresh(() {});
+    }
+
+    void toggle(Seat seat, StateSetter refresh) {
+      final next = List<String>.of(_s.seats);
+      if (!next.remove(seat.code)) next.add(seat.code);
+      select(next, refresh);
+    }
+
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => StatefulBuilder(
         builder: (context, setInner) => layout != null
@@ -332,21 +382,15 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
                 layout: layout,
                 seats: seats,
                 selected: _s.seats,
-                onTap: (s) => _toggleSeat(s, () => setInner(() {})),
-                onClear: () {
-                  _change(_s.copyWith(seats: const []));
-                  setInner(() {});
-                },
+                onTap: (s) => toggle(s, setInner),
+                onClear: () => select(const [], setInner),
               )
             : _SeatGridPage(
                 title: title,
                 seats: seats,
                 selected: _s.seats,
-                onTap: (s) => _toggleSeat(s, () => setInner(() {})),
-                onClear: () {
-                  _change(_s.copyWith(seats: const []));
-                  setInner(() {});
-                },
+                onTap: (s) => toggle(s, setInner),
+                onClear: () => select(const [], setInner),
               ),
       ),
     ));
@@ -354,20 +398,44 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
 
   Future<void> _pickClock() async {
     final t = await showTimePicker(context: context, initialTime: TimeOfDay(hour: _s.endHour, minute: _s.endMinute));
-    if (t == null || !mounted) return;
+    if (t == null || !mounted || widget.running || !widget.loggedIn) return;
     _change(_s.copyWith(endMode: KeepEndMode.clock, endHour: t.hour, endMinute: t.minute));
+  }
+
+  bool get _canStart =>
+        widget.loggedIn &&
+        !widget.running &&
+        !_starting &&
+        !_loadingSeats &&
+        !_loadingMine &&
+        _seatsError == null &&
+        _seats != null &&
+        widget.rooms.any((r) => r.id == _s.roomId) &&
+        _s.seats.isNotEmpty &&
+        widget.blockedReason == null;
+
+  Future<void> _start() async {
+    if (!_canStart) return;
+    setState(() => _starting = true);
+    try {
+      await widget.onStart(_s);
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  void _stop() {
+    if (_stopping || !widget.running) return;
+    setState(() => _stopping = true);
+    widget.onStop();
   }
 
   @override
   Widget build(BuildContext context) {
     final running = widget.running;
-    final canStart =
-        !_loadingSeats &&
-        !_loadingMine &&
-        _seatsError == null &&
-        widget.rooms.any((r) => r.id == _s.roomId) &&
-        _s.seats.isNotEmpty &&
-        widget.blockedReason == null;
+    final busy = running ? _stopping : _starting;
+    final actionNote = running ? '중지해도 현재 좌석은 그대로 남아요.' : widget.blockedReason?.keepWords;
+    final scheme = Theme.of(context).colorScheme;
     final renewal = _box(
       context,
       child: SwitchListTile(
@@ -398,18 +466,28 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
                   constraints: const BoxConstraints(maxWidth: 640),
                   width: double.infinity,
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                  child: FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(48, 52),
-                      backgroundColor: running ? Theme.of(context).colorScheme.error : null,
-                    ),
-                    onPressed: running
-                        ? widget.onStop
-                        : canStart
-                        ? () => widget.onStart(_s)
-                        : null,
-                    icon: Icon(running ? Icons.stop : Icons.push_pin, size: 20),
-                    label: Text(running ? '좌석 유지 중지' : '좌석 유지 시작'),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (actionNote != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(actionNote, textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 13, height: 1.4, color: running ? scheme.onSurfaceVariant : scheme.error)),
+                        ),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(48, 52),
+                          backgroundColor: running ? scheme.error : null,
+                        ),
+                        onPressed: running ? (_stopping ? null : _stop) : (_canStart ? _start : null),
+                        icon: Icon(busy ? Icons.hourglass_top : (running ? Icons.stop : Icons.push_pin), size: 20),
+                        label: Text(running
+                            ? (_stopping ? '중지하는 중…' : '좌석 유지 중지')
+                            : (_starting ? '시작하는 중…' : '좌석 유지 시작')),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -420,12 +498,13 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 640),
             child: ListView(
+              key: ValueKey(running),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
               children: [
                 if (running) ...[
                   _runningCard(context),
                   renewal,
-                  const Text('중지해도 현재 좌석은 그대로 남아요.'),
                 ] else if (!widget.loggedIn)
                   _loginBox(context)
                 else ...[
@@ -518,7 +597,7 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
               ),
             // 지금 내가 예약해 갖고 있는 좌석을 바로 고른다 (열람실이 다르면 열람실도 바꾼다)
             OutlinedButton.icon(
-              onPressed: _loadingMine ? null : _pickMine,
+              onPressed: _loadingMine || _loadingSeats ? null : _pickMine,
               icon: _loadingMine
                   ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.person_pin_circle_outlined, size: 18),
@@ -570,11 +649,6 @@ class _KeepSeatPageState extends State<KeepSeatPage> {
           ),
         ]),
       ),
-      if (widget.blockedReason != null)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Text(widget.blockedReason!.keepWords, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: scheme.error)),
-        ),
     ];
   }
 
@@ -673,7 +747,7 @@ class _SeatGridPage extends StatelessWidget {
       });
     return Scaffold(
       appBar: AppBar(
-        title: Text('${selected.length}개 선택 · $title'),
+        title: Text('${selected.length}개 선택 · $title', maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
           TextButton(onPressed: selected.isEmpty ? null : onClear, child: const Text('모두 해제')),
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('완료')),

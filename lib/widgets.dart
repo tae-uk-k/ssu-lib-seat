@@ -434,19 +434,21 @@ class SeatGrid extends StatelessWidget {
 
   final List<Seat> seats;
   final List<String> selected;
-  final void Function(Seat) onTap;
+  final void Function(Seat)? onTap;
 
   /// 이 열람실에서 내가 갖고 있는 좌석 번호 (없으면 null).
   final String? mine;
 
   @override
   Widget build(BuildContext context) {
+    final ranks = {for (var i = 0; i < selected.length; i++) selected[i]: i};
+    final tap = onTap;
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       children: [
         for (final s in seats)
-          _SeatTile(seat: s, order: selected.indexOf(s.code), mine: s.code == mine, onTap: () => onTap(s)),
+          _SeatTile(seat: s, order: ranks[s.code] ?? -1, mine: s.code == mine, onTap: tap == null ? null : () => tap(s)),
       ],
     );
   }
@@ -458,7 +460,7 @@ class _SeatTile extends StatelessWidget {
   final Seat seat;
   final int order; // -1 이면 선택 안 됨
   final bool mine; // 내가 이미 예약해 갖고 있는 좌석
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -488,55 +490,70 @@ class _SeatTile extends StatelessWidget {
       border = kGreen;
     }
     final remain = seat.remainingMinutes;
-    return SizedBox(
-      width: 58,
-      height: 54,
-      child: Stack(clipBehavior: Clip.none, children: [
-        Positioned.fill(
-          child: Material(
-            color: bg,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-              side: BorderSide(color: border),
-            ),
-            child: InkWell(
-              onTap: seat.active ? onTap : null,
-              borderRadius: BorderRadius.circular(10),
-              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                Text(
-                  seat.code,
-                  style: TextStyle(
-                    fontSize: 16,
-                    height: 1.1,
-                    fontWeight: FontWeight.bold,
-                    color: fg,
-                    decoration: seat.active ? null : TextDecoration.lineThrough,
-                  ),
-                ),
-                if (remain != null)
-                  Text(compactRemaining(remain), style: TextStyle(fontSize: 11, height: 1.1, color: fg)),
-              ]),
-            ),
-          ),
-        ),
-        if (picked)
-          Positioned(
-            right: -4,
-            top: -6,
-            child: Container(
-              constraints: const BoxConstraints(minWidth: 20),
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-              decoration: BoxDecoration(
-                color: Colors.amber.shade700,
+    final scale = (MediaQuery.textScalerOf(context).scale(16) / 16).clamp(1.0, 3.0);
+    final state = !seat.active ? '이용 불가' : mine ? '내 좌석' : seat.occupied ? '사용 중' : '빈 좌석';
+    return Semantics(
+      button: true,
+      selected: picked,
+      enabled: seat.active && onTap != null,
+      excludeSemantics: true,
+      onTap: seat.active ? onTap : null,
+      label: [
+        '${seat.code}번',
+        state,
+        if (picked) '${order + 1}순위',
+        if (remain != null) compactRemaining(remain),
+      ].join(', '),
+      child: SizedBox(
+        width: 58 * scale,
+        height: 54 * scale,
+        child: Stack(clipBehavior: Clip.none, children: [
+          Positioned.fill(
+            child: Material(
+              color: bg,
+              shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.white, width: 1.5),
+                side: BorderSide(color: border),
               ),
-              child: Text('${order + 1}',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+              child: InkWell(
+                onTap: seat.active ? onTap : null,
+                borderRadius: BorderRadius.circular(10),
+                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Text(
+                    seat.code,
+                    style: TextStyle(
+                      fontSize: 16,
+                      height: 1.1,
+                      fontWeight: FontWeight.bold,
+                      color: fg,
+                      decoration: seat.active ? null : TextDecoration.lineThrough,
+                    ),
+                  ),
+                  if (remain != null)
+                    Text(compactRemaining(remain), style: TextStyle(fontSize: 11, height: 1.1, color: fg)),
+                ]),
+              ),
             ),
           ),
-      ]),
+          if (picked)
+            Positioned(
+              right: -4,
+              top: -6,
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 20),
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade700,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.white, width: 1.5),
+                ),
+                child: Text('${order + 1}',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Color(0xFF342000), fontSize: 11, fontWeight: FontWeight.bold)),
+              ),
+            ),
+        ]),
+      ),
     );
   }
 }
