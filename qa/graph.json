@@ -204,6 +204,11 @@
       "id": "notice",
       "label": "화면 또는 시스템 알림",
       "group": "관리"
+    },
+    {
+      "id": "quick",
+      "label": "빈자리 바로 예약",
+      "group": "예약"
     }
   ],
   "edges": [
@@ -726,6 +731,41 @@
       "source": "login",
       "target": "login",
       "label": "저장 해제 시 학번만 보관·다음 자동 로그인 생략"
+    },
+    {
+      "source": "map",
+      "target": "quick",
+      "label": "홈 또는 확대 도면에서 빈자리 두 번 누르기"
+    },
+    {
+      "source": "list",
+      "target": "quick",
+      "label": "빈 번호 두 번 누르기"
+    },
+    {
+      "source": "map",
+      "target": "start",
+      "label": "사용 중인 자리 두 번 누르기 · 선택 순서대로 시작"
+    },
+    {
+      "source": "list",
+      "target": "start",
+      "label": "사용 중인 번호 두 번 누르기 · 선택이 없으면 해당 자리만 대기"
+    },
+    {
+      "source": "quick",
+      "target": "ask",
+      "label": "기존 배정 교체 동의"
+    },
+    {
+      "source": "quick",
+      "target": "assigned",
+      "label": "같은 빈자리 배정 성공"
+    },
+    {
+      "source": "quick",
+      "target": "stop",
+      "label": "선점·거절 시 대기 없이 종료"
     },
     {
       "source": "home",

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:dio/dio.dart' show CancelToken, DioException;
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
@@ -522,11 +523,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// 이미 좌석을 갖고 있을 때만 불린다 (예약 루프가 시작할 때 내 좌석을 확인하고 부른다).
   /// 좌석을 잃을 수 있다는 경고는 이때만 보여 준다. 앱이 보이지 않으면 물을 수 없으니 바꾸지 않는다.
-  Future<bool> _askReplace(MyCharge held, int rank) async {
+  Future<bool> _askReplace(MyCharge held, int rank, {String? target}) async {
     if (!mounted || !_inForeground) return false;
     final where = held.roomName.isEmpty ? '${held.seatCode}번' : '${held.roomName} ${held.seatCode}번';
     final what = held.returnable ? '이용 중인' : '예약한';
-    final inList = rank > 0
+    final inList = target != null
+        ? '기존 좌석을 내놓고 $target 예약을 한 번 시도해요.'
+        : rank > 0
         ? '이 좌석은 선택한 목록에도 있어요. ${held.seatCode}번보다 먼저 고른 좌석이 나면 반납하고 바꾸고, 그보다 뒤에 고른 좌석으로는 바꾸지 않아요.'
         : '선택한 좌석이 나면 ${held.seatCode}번을 반납하고 바꿔요.';
     final ok = await showDialog<bool>(
@@ -623,6 +626,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _invalidateAccountRequests() {
+    _finishTap(discard: true);
     _accountGeneration++;
     _mineRevision++;
     _refreshingLogin = null;
@@ -953,6 +957,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await _dialog('지금은 이용할 수 없어요', r.message ?? '이 열람실은 현재 예약할 수 없어요.');
       return;
     }
+    _finishTap();
     final choice = ++_roomChoice;
     if (r.id == _roomId) return;
     await _saveSelection(); // 이전 열람실 선택 저장
@@ -1038,6 +1043,49 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _saveSelection();
   }
 
+  // 좌석마다 따로 두 번 누르기를 판정하면 앞 좌석의 단일 선택이 뒤늦게 적용된다.
+  // 다음 자리를 누르는 순간 앞 선택부터 반영한다. 드래그와 확대는 탭으로 들어오지 않는다.
+  Timer? _tapTimer;
+  Seat? _pendingTap;
+
+  void _finishTap({bool discard = false}) {
+    _tapTimer?.cancel();
+    _tapTimer = null;
+    final pending = _pendingTap;
+    _pendingTap = null;
+    if (!discard && mounted && pending != null &&
+        _seats.any((s) => s.id == pending.id && s.code == pending.code && s.active)) {
+      _toggle(pending);
+    }
+  }
+
+  void _tapSeat(Seat seat, {BuildContext? map}) {
+    if (_running || !seat.active) return;
+    final first = _pendingTap;
+    final same = first != null && first.id == seat.id && first.code == seat.code;
+    _finishTap(discard: same);
+    if (!_canQuickStart) {
+      _toggle(seat);
+    } else if (same) {
+      _quickStart(first, map: map);
+    } else {
+      _pendingTap = seat;
+      _tapTimer = Timer(kDoubleTapTimeout, _finishTap);
+    }
+  }
+
+  bool get _canQuickStart => _loggedIn && !_running && !_keeping && !_loggingIn && !_updating;
+
+  void _quickStart(Seat tapped, {BuildContext? map}) {
+    if (!_canQuickStart || !tapped.active || (map != null && ModalRoute.of(map)?.isCurrent != true)) return;
+    final seat = _seats.where((s) => s.id == tapped.id && s.code == tapped.code).firstOrNull;
+    if (seat == null || !seat.active) return;
+    if (map != null) Navigator.of(map).pop();
+    // 빈자리 단건 예약은 저장된 순위를 바꾸지 않는다. 대기 후보가 없을 때만 누른 자리를 추가한다.
+    if (!tapped.available && _selected.isEmpty) _toggle(seat);
+    unawaited(_start(immediate: tapped.available ? tapped : null));
+  }
+
   /// 도면을 화면 가득 크게 연다. 여기서 고른 좌석도 같은 선택 목록에 반영된다.
   void _openBigMap() {
     final layout = _layout;
@@ -1051,14 +1099,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           seats: _seatsApi,
           selected: _selected,
           mine: _mineHere,
-          onTap: _running ? null : _toggle,
+          onTap: _running ? null : (seat) => _tapSeat(seat, map: context),
+          onRemove: (seat) {
+            _finishTap();
+            if (_selected.contains(seat.code)) _toggle(seat);
+          },
           onClear: _running ? null : _clearAll,
         ),
       ),
-    ));
+    )).then((_) => _finishTap());
   }
 
   void _clearAll() {
+    _finishTap(discard: true);
     setState(() => _selected = []);
     _saveSelection();
   }
@@ -1080,15 +1133,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// 예약(좌석을 골랐을 때)과 자동 연장(켜져 있을 때)을 시작한다.
   /// [renewOnly] 이면 좌석을 고른 것과 상관없이 "이미 갖고 있는 좌석의 연장"만 지켜본다.
-  Future<void> _start({bool renewOnly = false}) async {
+  Future<void> _start({bool renewOnly = false, Seat? immediate}) async {
     if (_phase != _Phase.idle || _updating || _loggingIn) return;
     if (_keeping) {
       _toast('좌석 유지가 도는 중이에요. 메뉴의 좌석 유지에서 먼저 중지해 주세요.');
       return;
     }
+    _finishTap();
     if (renewOnly && !_autoRenew) return;
     // 좌석을 골랐으면 예약 루프를 돌린다. 안 골랐어도 자동 연장이 켜져 있으면 "이미 갖고 있는 좌석의 연장"만 한다.
-    final hunt = !renewOnly && _selected.isNotEmpty;
+    final hunt = !renewOnly && (immediate != null || _selected.isNotEmpty);
     if (!renewOnly) {
       if ((hunt || !_autoRenew) && (_roomId == null || _room == null)) {
         _toast('열람실을 먼저 선택해 주세요.');
@@ -1111,7 +1165,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final pw = _pw.text;
     final roomId = _roomId;
     final roomName = hunt ? _room!.name : '';
-    final wanted = List<String>.of(_selected);
+    final wanted = immediate == null ? List<String>.of(_selected) : [immediate.code];
     final sec = double.tryParse(_interval.text.trim()) ?? 1.5;
     final interval = Duration(milliseconds: (sec.clamp(_minIntervalSec, 60) * 1000).round());
     final renewPolicy = widget.services.renewPolicy;
@@ -1143,7 +1197,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await bg.requestPermission();
       final serviceUp = await bg.start(
         title: hunt ? '좌석 예약 실행 중' : '자동 연장 실행 중',
-        text: hunt ? '$roomName · ${wanted.length}개 좌석 감시 중' : '내 좌석을 지켜보는 중',
+        text: immediate != null
+            ? '$roomName · ${immediate.code}번 예약 중'
+            : hunt ? '$roomName · ${wanted.length}개 좌석 감시 중' : '내 좌석을 지켜보는 중',
       );
       _log(serviceUp ? '백그라운드 서비스를 시작했어요' : '백그라운드 서비스를 시작하지 못했어요');
       if (!serviceUp) {
@@ -1152,7 +1208,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       await RunMarker.begin(roomName, hunt ? wanted.length : 0);
       if (hunt) {
-        _log('$roomName · 좌석 ${wanted.join(', ')} 감시 시작');
+        _log(immediate == null
+            ? '$roomName · 좌석 ${wanted.join(', ')} 감시 시작'
+            : '$roomName · ${immediate.code}번 바로 예약');
       } else {
         _log('좌석 예약 없이 내 좌석의 연장만 지켜봐요');
       }
@@ -1178,6 +1236,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           : ReservationRunner(
               roomId: roomId!,
               wanted: wanted,
+              immediate: immediate,
               policy: widget.services.policyFor(interval),
               api: _loggedIn ? _api : null,
               login: shared.forLoop(() => _loggedIn ? _api : null),
@@ -1185,7 +1244,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               onStatus: (s) => _onRunStatus(s, roomName),
               isEnvironmentAlive: serviceUp ? bg.isAlive : null,
               replaceExisting: true,
-              confirmReplace: _askReplace,
+              confirmReplace: (held, rank) => _askReplace(held, rank,
+                  target: immediate == null ? null : '$roomName ${immediate.code}번 좌석'),
             );
       if (_autoRenew) renewer = makeRenewer();
 
@@ -1795,6 +1855,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           title: '서버가 응답하지 않아 예약을 멈췄어요',
           body: '${downFor.inMinutes}분 넘게 도서관 서버에 연결되지 않았어요. ($lastError) 잠시 뒤 다시 시작해 주세요.',
         ),
+      ReserveRejected(:final seat, :final message, immediate: true) => _Notice(
+          title: '${seat.code}번 좌석 예약을 마치지 못했어요',
+          body: message,
+        ),
       ReserveRejected(:final seat, :final message) => _Notice(
           title: '${seat.code}번 좌석 예약이 계속 거절돼 멈췄어요',
           body: '$message\n이미 좌석을 배정받았거나 이용 제한 중일 수 있어요. 도서관 홈페이지에서 확인해 주세요.',
@@ -1986,6 +2050,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _tapTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _runner?.stop();
     _renewer?.stop();
@@ -2473,7 +2538,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } else if (_layout case final layout?) {
       // 도면이 있는 열람실: 작은 미리보기와, 크게 열어 고르는 버튼만 둔다 (범례·설명·고르기 도구는 크게 연 화면에 있다).
       body = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SeatMapPreview(layout: layout, seats: _seatsApi, selected: _selected, mine: _mineHere, onOpen: _openBigMap),
+        SeatMapPreview(layout: layout, seats: _seatsApi, selected: _selected, mine: _mineHere,
+            onOpen: _openBigMap, onDoubleTap: _canQuickStart ? _quickStart : null),
         if (_selected.isNotEmpty) ...[
           const SizedBox(height: 12),
           Text([for (var i = 0; i < _selected.length; i++) '${i + 1}순위 ${_selected[i]}번'].join(' · '),
@@ -2492,7 +2558,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       body = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         SeatLegend(showMine: _mineHere != null),
         const SizedBox(height: 12),
-        SeatGrid(seats: _seats, selected: _selected, mine: _mineHere, onTap: _running ? null : _toggle),
+        SeatGrid(seats: _seats, selected: _selected, mine: _mineHere,
+            onTap: _running ? null : _tapSeat),
         const SizedBox(height: 10),
         ActionChip(
           avatar: const Icon(Icons.clear, size: 18),

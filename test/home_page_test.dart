@@ -497,7 +497,7 @@ Future<void> _pickList(WidgetTester tester, List<String> codes) async {
   // 도면이 없는 열람실이라 번호 카드가 보인다. 카드를 직접 눌러 고른다.
   for (final c in codes) {
     await tester.tap(find.text(c).first);
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
   }
 }
 
@@ -1068,7 +1068,7 @@ void main() {
       if (f.evaluate().length == 1 && viewer.contains(tester.getCenter(f))) {
         hit = '$i';
         await tester.tapAt(tester.getCenter(f));
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
       }
     }
     expect(hit, isNotNull);

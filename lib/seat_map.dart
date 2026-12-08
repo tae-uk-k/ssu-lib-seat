@@ -15,6 +15,7 @@ class SeatCanvas extends StatelessWidget {
     required this.selected,
     this.mine,
     this.onTap,
+    this.onDoubleTap,
   });
 
   final SeatLayout layout;
@@ -26,6 +27,7 @@ class SeatCanvas extends StatelessWidget {
   /// 이 열람실에서 내가 이미 예약해 갖고 있는 좌석 번호 (없으면 null). 다른 좌석과 색이 다르게 보인다.
   final String? mine;
   final void Function(Seat)? onTap;
+  final ValueChanged<Seat>? onDoubleTap;
 
   @override
   Widget build(BuildContext context) {
@@ -142,6 +144,7 @@ class SeatCanvas extends StatelessWidget {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: activate,
+          onDoubleTap: seat != null && seat.active && onDoubleTap != null ? () => onDoubleTap!(seat) : null,
           child: Stack(
             clipBehavior: Clip.none,
             children: [
@@ -232,6 +235,7 @@ class SeatMapPreview extends StatelessWidget {
     required this.seats,
     required this.selected,
     required this.onOpen,
+    this.onDoubleTap,
     this.mine,
   });
 
@@ -239,6 +243,7 @@ class SeatMapPreview extends StatelessWidget {
   final List<Seat> seats;
   final List<String> selected;
   final VoidCallback onOpen;
+  final ValueChanged<Seat>? onDoubleTap;
   final String? mine;
 
   @override
@@ -263,8 +268,9 @@ class SeatMapPreview extends StatelessWidget {
             aspectRatio: layout.width / layout.height,
             child: FittedBox(
               fit: BoxFit.contain,
-              child: IgnorePointer(
-                child: SeatCanvas(layout: layout, seats: seats, selected: selected, mine: mine),
+              child: SeatCanvas(
+                layout: layout, seats: seats, selected: selected, mine: mine,
+                onTap: (_) => onOpen(), onDoubleTap: onDoubleTap,
               ),
             ),
           ),
@@ -482,6 +488,7 @@ class SeatMapPage extends StatefulWidget {
     required this.onTap,
     this.mine,
     this.onClear,
+    this.onRemove,
   });
 
   final String title;
@@ -495,6 +502,7 @@ class SeatMapPage extends StatefulWidget {
 
   /// 고른 좌석을 모두 해제한다. null 이면(예약이 도는 중처럼 바꿀 수 없을 때) 버튼을 보이지 않는다.
   final VoidCallback? onClear;
+  final ValueChanged<Seat>? onRemove;
 
   @override
   State<SeatMapPage> createState() => _SeatMapPageState();
@@ -623,7 +631,7 @@ class _SeatMapPageState extends State<SeatMapPage> {
                                   tooltip: '$code번 선택 해제',
                                   icon: const Icon(Icons.close, size: 20),
                                   onPressed: () {
-                                    if (widget.selected.contains(code)) widget.onTap?.call(seat);
+                                    if (widget.selected.contains(code)) (widget.onRemove ?? widget.onTap)?.call(seat);
                                   },
                                 ),
                             ],

@@ -49,7 +49,8 @@ final class ServerUnavailable extends RunOutcome {
 
 /// 비어 보이는 좌석인데 예약 요청이 연속으로 거절됐다. 이미 좌석을 배정받았거나 이용 제한일 수 있다.
 final class ReserveRejected extends RunOutcome {
-  const ReserveRejected(this.seat, this.message);
+  const ReserveRejected(this.seat, this.message, {this.immediate = false});
+  final bool immediate;
   final Seat seat;
   final String message;
 }
@@ -194,6 +195,7 @@ class ReservationRunner {
     this.api,
     this.isEnvironmentAlive,
     this.replaceExisting = false,
+    this.immediate,
     this.confirmReplace,
     this.heldRecheckInterval,
     DateTime Function()? now,
@@ -203,6 +205,11 @@ class ReservationRunner {
 
   /// 우선순위 순서의 좌석 번호.
   final List<String> wanted;
+
+  /// 두 번 누른 빈자리. 같은 번호라도 서버 식별자가 바뀌면 예약하지 않는다.
+  final Seat? immediate;
+
+  ReserveRejected _missed(String reason) => ReserveRejected(immediate!, reason, immediate: true);
   final RunPolicy policy;
 
   /// 새로 로그인한 API 를 돌려준다. 로그인 거절은 [LoginException], 서버 문제는 그 밖의 예외.
@@ -298,7 +305,7 @@ class ReservationRunner {
           if (_stopped) break;
         }
         final due = nextHeldCheck != null && !_now().isBefore(nextHeldCheck);
-        if (inspectHeld && (recheck == null ? !_heldChecked : due) && !_stopped) {
+        if (immediate == null && inspectHeld && (recheck == null ? !_heldChecked : due) && !_stopped) {
           // 시작하자마자 내 좌석을 확인해서, 바꾸기 전에 사용자에게 한 번 묻고 (좌석을 갖고 있을 때만), 이미 가장 원하는 좌석이면 바로 끝낸다.
           final end = (await _checkHeld(session, null)).end;
           _heldChecked = true;
@@ -328,6 +335,9 @@ class ReservationRunner {
 
         final seat = _pick(seats);
         if (_stopped) break;
+        if (immediate != null && (seat == null || seat.id != immediate!.id)) {
+          return _missed('선택한 빈자리를 더 이상 예약할 수 없어요. 좌석 상태를 다시 확인해 주세요.');
+        }
         if (seat == null) {
           reserveFails = 0;
           _logRepeated('빈 좌석 없음');
@@ -340,6 +350,7 @@ class ReservationRunner {
             if (plan.end != null) return plan.end!;
             old = plan.old;
             skip = !plan.go;
+            if (skip && immediate != null) return _missed('확인하는 동안 배정이나 빈자리가 바뀌었어요.');
           }
           if (old != null) {
             final target = old;
@@ -364,6 +375,7 @@ class ReservationRunner {
               reserveFails++;
               final why = c == null ? '연결이 끊겨 반납됐는지 알 수 없어요' : '${c['code']} ${c['message']}'.trim();
               onLog('기존 좌석 반납 실패: $why');
+              if (immediate != null) return _missed('기존 좌석을 반납하지 못했어요. $why');
               if (reserveFails >= policy.maxReserveFailures) {
                 return ReserveRejected(seat, '기존 ${target.seatCode}번 좌석을 반납하지 못했어요. $why');
               }
@@ -375,7 +387,7 @@ class ReservationRunner {
             LibraryApi? refreshed;
             final result = await _finishSwap(session, seat, old, (api) => refreshed = api);
             session = refreshed ?? session;
-            if (result is! ReplaceFailed || !result.restored) return result;
+            if (immediate != null || result is! ReplaceFailed || !result.restored) return result;
             swapFails++;
             if (_stopped || swapFails >= policy.maxSwapAttempts) return result;
           } else if (!skip) {
@@ -390,10 +402,12 @@ class ReservationRunner {
                 _suspectHeld = true;
                 final done = await _outcomeIfHeld(session, seat);
                 if (done != null) return done;
+                if (immediate != null) return _missed('예약 응답을 받지 못했어요. 내 좌석에서 배정을 확인해 주세요.');
                 onLog(_suspectHeld
                     ? '내 좌석을 확인하지 못했어요. 다음 확인 때 다시 볼게요. 홈페이지에서 확인해 주세요'
                     : '내 좌석에는 아직 배정이 없어요. 계속 시도해요');
               } else {
+                if (immediate != null) return _missed('내 좌석에서 배정을 확인해 주세요.');
                 onLog('예약 요청 중 연결이 끊겼어요. 배정됐는지 알 수 없어요. 홈페이지에서 확인해 주세요');
               }
               if (reserveFails >= policy.maxReserveFailures) {
@@ -411,6 +425,7 @@ class ReservationRunner {
               final done = await _outcomeIfHeld(session, seat);
               if (done != null) return done;
               reserveFails++;
+              if (immediate != null) return _missed('${res['message'] ?? '예약이 거절됐어요.'}');
               if (reserveFails >= policy.maxReserveFailures) return ReserveRejected(seat, msg);
             }
           }
@@ -438,6 +453,10 @@ class ReservationRunner {
       }
 
       if (failure != null) {
+        // 단건은 읽기·인증 복구 한 번만 허용한다. 결과가 모호한 쓰기는 반복하지 않는다.
+        if (immediate != null && (_suspectHeld || !refreshSession || reloginStreak > 1)) {
+          return _missed('예약 결과를 확인하지 못했어요. 내 좌석을 확인해 주세요. ($failure)');
+        }
         errorStreak++;
         firstErrorAt ??= _now();
         lastError = failure;
@@ -560,7 +579,7 @@ class ReservationRunner {
     try {
       mine = await session.myCharges();
     } on ApiException catch (e) {
-      if (heldRecheckInterval != null) rethrow;
+      if (immediate != null || heldRecheckInterval != null) rethrow;
       // 내 좌석을 읽지 못해도 예약 자체를 막지 않는다. 좌석을 바꾸지 못할 뿐이다 (이미 좌석이 있으면 서버가 거절한다).
       _logRepeated('내 좌석을 확인하지 못해 바꾸지 않고 예약만 시도해요 (${e.message})');
       return (go: true, old: null, end: null);
