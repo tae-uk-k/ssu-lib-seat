@@ -88,8 +88,8 @@ void main() {
   testWidgets('도면만 깨져도 번호 목록으로 좌석을 고른다', (t) async {
     await t.pumpWidget(keep(seats: (_) async => [seat(1)], brokenLayout: true));
     await t.pumpAndSettle();
-    expect(find.text('좌석 바꾸기'), findsOneWidget);
-    await t.tap(find.text('좌석 바꾸기'));
+    expect(find.text('예약 후보 편집'), findsOneWidget);
+    await t.tap(find.text('예약 후보 편집'));
     await t.pumpAndSettle();
     expect(find.text('완료'), findsOneWidget);
   });
@@ -100,8 +100,12 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('내 좌석 선택'));
     await t.pump();
+    await t.tap(find.text('다른 열람실 선택'));
+    await t.pumpAndSettle();
     await t.tap(find.text('열람실2'));
-    await t.pump();
+    await t.pumpAndSettle();
+    await t.tap(find.text('완료'));
+    await t.pumpAndSettle();
     delayed.complete([charge(1)]);
     await t.pumpAndSettle();
     expect(find.text('1순위 2번'), findsOneWidget);

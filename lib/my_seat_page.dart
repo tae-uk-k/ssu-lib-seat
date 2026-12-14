@@ -72,6 +72,7 @@ class MySeatPage extends StatefulWidget {
     required this.load,
     required this.view,
     this.keepStatus,
+    this.onKeep,
     required this.onToggle,
     required this.onStart,
     required this.onLogin,
@@ -85,11 +86,12 @@ class MySeatPage extends StatefulWidget {
   final Future<List<MyCharge>> Function() load;
   final RenewView view;
   final KeepStatus? keepStatus;
+  final ValueChanged<MyCharge>? onKeep;
 
   /// 자동 연장 스위치를 바꿨다.
   final void Function(bool on) onToggle;
 
-  /// 스위치는 켜져 있는데 아직 동작하지 않을 때 "지금 시작" 을 눌렀다.
+  /// 스위치는 켜져 있는데 아직 동작하지 않을 때 "자동 연장만 시작" 을 눌렀다.
   final VoidCallback onStart;
 
   /// 로그인한다 (로그인이 안 돼 있을 때 보이는 버튼).
@@ -434,6 +436,17 @@ class _MySeatPageState extends State<MySeatPage> {
                   style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant)),
             ),
           const SizedBox(height: 12),
+          if (widget.onKeep != null && (widget.view.keeping || c.roomId != null)) ...[
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _returningId != null || _loading ? null : () => widget.onKeep!(c),
+                icon: const Icon(Icons.event_seat_outlined, size: 20),
+                label: Text(widget.view.keeping ? '좌석 유지 상태 보기' : '${c.seatCode}번 좌석 유지하기'),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
           SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
@@ -462,6 +475,7 @@ class _MySeatPageState extends State<MySeatPage> {
   Widget _renewCard(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final v = widget.view;
+    final retry = v.retryAfter.inMinutes > 0 ? '${v.retryAfter.inMinutes}분 뒤' : '잠시 뒤';
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -482,7 +496,7 @@ class _MySeatPageState extends State<MySeatPage> {
           child: Align(
             alignment: Alignment.centerLeft,
             child: Text(
-              '종료 ${v.threshold.inMinutes}분 전부터 연장을 시도해요. 실패하면 ${v.retryAfter.inMinutes}분 뒤 다시 시도해요.'.keepWords,
+              '종료 ${v.threshold.inMinutes}분 전부터 연장을 시도해요. 실패하면 $retry 다시 시도해요.'.keepWords,
               style: TextStyle(fontSize: 14, height: 1.45, color: scheme.onSurfaceVariant),
             ),
           ),
@@ -588,17 +602,17 @@ class _MySeatPageState extends State<MySeatPage> {
     }
     if (!v.active) {
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        head(Icons.schedule, const Color(0xFFE65100), '켜져 있지만 아직 동작하지 않아요'),
+        head(Icons.schedule, scheme.onSurfaceVariant, '자동 연장 대기 중'),
         const SizedBox(height: 4),
         Text(
             (v.sessionRunning
-                    ? '예약이 도는 중이에요. 잠시 뒤 함께 동작해요.'
-                    : '"지금 시작"을 누르거나, 예약을 시작하면 함께 동작해요. 동작하는 동안에만 연장할 수 있어요.')
+                    ? '잠시 뒤 자동 연장을 시작해요.'
+                    : '좌석 유지나 예약을 시작하면 자동 연장도 함께 시작해요.')
                 .keepWords,
             style: dim),
         if (!v.sessionRunning) ...[
           const SizedBox(height: 10),
-          FilledButton.icon(onPressed: widget.onStart, icon: const Icon(Icons.play_arrow), label: const Text('지금 시작')),
+          OutlinedButton.icon(onPressed: widget.onStart, icon: const Icon(Icons.play_arrow), label: const Text('자동 연장만 시작')),
         ],
       ]);
     }
@@ -622,7 +636,8 @@ class _MySeatPageState extends State<MySeatPage> {
     }
     if (st != null && st.renewed > 0) line('이번 실행에서 ${st.renewed}번 연장했어요.');
     if (st != null && st.failStreak > 0) {
-      line('연장에 실패했어요 (${st.lastFailure}). ${v.retryAfter.inMinutes}분마다 다시 시도해요.', bad: true);
+      final retry = v.retryAfter.inMinutes > 0 ? '${v.retryAfter.inMinutes}분마다' : '잠시 뒤';
+      line('연장에 실패했어요 (${st.lastFailure}). $retry 다시 시도해요.', bad: true);
     }
     if (st != null && st.errorStreak > 0) line('서버 응답이 불안정해요 (${st.errorStreak}번째). 자동으로 계속 시도해요.', bad: true);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

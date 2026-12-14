@@ -72,7 +72,11 @@ void main() {
     addTearDown(t.view.reset);
     await t.pumpWidget(page(scale: 1.4));
     await t.pumpAndSettle();
-    await t.drag(find.byType(ListView), const Offset(0, -400));
+    await t.scrollUntilVisible(find.text('종료 시간'), 120, scrollable: find.byType(Scrollable).first);
+    await t.pumpAndSettle();
+    await t.tap(find.text('종료 시간'));
+    await t.pumpAndSettle();
+    await t.scrollUntilVisible(find.text('시각 정하기'), 100, scrollable: find.byType(Scrollable).last);
     await t.pumpAndSettle();
     await t.tap(find.text('시각 정하기'));
     await t.pumpAndSettle();

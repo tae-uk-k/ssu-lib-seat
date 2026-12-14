@@ -169,27 +169,27 @@ void main() {
       expect(find.text('꺼져 있어요'), findsOneWidget);
 
       await pump(tester, load: () async => [], v: view());
-      expect(find.text('켜져 있지만 아직 동작하지 않아요'), findsOneWidget);
-      expect(find.text('지금 시작'), findsOneWidget);
+      expect(find.text('자동 연장 대기 중'), findsOneWidget);
+      expect(find.text('자동 연장만 시작'), findsOneWidget);
 
       await pump(tester, load: () async => [], v: view(active: true, running: true));
       expect(find.text('동작 중'), findsOneWidget);
-      expect(find.text('지금 시작'), findsNothing);
+      expect(find.text('자동 연장만 시작'), findsNothing);
     });
 
-    testWidgets('예약이 도는 중이고 연장은 아직 안 붙었으면 지금 시작 버튼 대신 안내만 보인다', (tester) async {
+    testWidgets('예약이 도는 중이고 연장은 아직 안 붙었으면 자동 연장만 시작 버튼 대신 안내만 보인다', (tester) async {
       await pump(tester, load: () async => [], v: view(running: true));
-      expect(find.text('켜져 있지만 아직 동작하지 않아요'), findsOneWidget);
-      expect(find.text('지금 시작'), findsNothing);
+      expect(find.text('자동 연장 대기 중'), findsOneWidget);
+      expect(find.text('자동 연장만 시작'), findsNothing);
     });
 
-    testWidgets('스위치를 누르면 바뀐 값이 전달되고, 지금 시작을 누르면 시작이 요청된다', (tester) async {
+    testWidgets('스위치를 누르면 바뀐 값이 전달되고, 자동 연장만 시작을 누르면 시작이 요청된다', (tester) async {
       bool? toggled;
       var started = 0;
       await pump(tester, load: () async => [], v: view(), onToggle: (v) => toggled = v, onStart: () => started++);
       await tester.tap(find.byType(Switch));
       expect(toggled, isFalse); // 켜져 있었으니 끄는 요청
-      await tester.tap(find.text('지금 시작'));
+      await tester.tap(find.text('자동 연장만 시작'));
       expect(started, 1);
     });
 

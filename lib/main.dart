@@ -798,6 +798,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           load: _loadMine,
           view: _renewView(),
           keepStatus: _keepStatus.value,
+          onKeep: (seat) => _openKeepSeat(forSeat: seat),
           onToggle: _setAutoRenew,
           onStart: () => _start(renewOnly: true),
           onLogin: _login,
@@ -1432,23 +1433,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  void _openKeepSeat({bool fromMenu = false}) {
+  void _openKeepSeat({bool fromMenu = false, MyCharge? forSeat}) {
+    final preset = !_keeping && forSeat != null && forSeat.roomId != null
+        ? _keepSettings.copyWith(roomId: forSeat.roomId, seats: [forSeat.seatCode])
+        : _keepSettings;
     if (fromMenu) Navigator.pop(context); // 메뉴를 닫는다
     Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => ListenableBuilder(
-        listenable: _uiTick,
+        listenable: Listenable.merge([_uiTick, _renewStatus]),
         builder: (context, _) => KeepSeatPage(
           loggedIn: _loggedIn,
           rooms: [for (final r in _rooms) if (r.chargeable) r],
           status: _keepStatus,
           running: _keeping,
-          initial: _keepSettings,
+          initial: _keeping ? _keepSettings : preset,
+          currentSeat: _mine,
+          renewMinutes: widget.services.renewPolicy.threshold.inMinutes,
+          renewFailure: _keeping && _renewStatus.value?.held?.id == _keepStatus.value?.held?.id &&
+                  (_renewStatus.value?.failStreak ?? 0) > 0
+              ? _renewStatus.value?.lastFailure
+              : null,
+          transitioning: _pendingKeep != null,
+          reloadRooms: _loadingRooms ? null : _loadRooms,
           loadSeats: _loadSeatsFor,
           loadLayout: widget.services.layoutFor,
           loadMine: _loadMine,
           onStart: _startKeep,
           onStop: _stopKeep,
-          onLogin: _login,
+          onLogin: () async {
+            if (_hasAccount) {
+              await _login();
+            } else if (context.mounted) {
+              Navigator.popUntil(context, (route) => route.isFirst);
+            }
+          },
           onSave: (s) {
             _keepSettings = s;
             unawaited(s.save());
@@ -1620,12 +1638,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _setMine(s.held?.roomId, s.held?.seatCode);
     final now = DateTime.now();
     _beat(now);
-    final held = s.held;
     _setServiceText(
       '좌석 유지 중',
-      held == null
-          ? '좌석을 다시 예약하는 중 (${_hm(now)})'
-          : '${held.seatCode}번 좌석 · ${held.returnable ? '이용 중' : '배정만 됨'} · 다시 예약 ${s.reserved}번 (${_hm(now)})',
+      '${_keepStateText(s)} · ${_hm(now)} 확인',
       now,
     );
   }
@@ -1718,15 +1733,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         child: ValueListenableBuilder<KeepStatus?>(
           valueListenable: _keepStatus,
           builder: (context, s, _) {
-            final held = s?.held;
             return Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 3, children: [
               Text('좌석 유지 중', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: fg)),
               Text(
-                  held == null
-                      ? '좌석을 다시 예약하는 중이에요'
-                      : '${held.seatCode}번 좌석 · ${held.returnable ? '이용 중' : '배정만 된 상태'} · 다시 예약 ${s!.reserved}번',
+                  _keepStateText(s),
                   style: TextStyle(fontSize: 12.5, color: fg)),
-              Text('눌러서 자세히 보기', style: TextStyle(fontSize: 12, color: fg.withValues(alpha: 0.8))),
+              Text('예약 순서와 종료 시간 보기 · 중지', style: TextStyle(fontSize: 13, color: fg)),
             ]);
           },
         ),
@@ -1734,12 +1746,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  /// 메뉴에 한 줄로 보이는 좌석 유지 상태.
-  String _keepSummary() {
-    if (!_keeping) return '꺼짐';
-    final held = _keepStatus.value?.held;
-    return held == null ? '동작 중 · 좌석을 다시 예약하는 중' : '동작 중 · ${held.seatCode}번 좌석';
-  }
+  String _keepStateText(KeepStatus? status) => switch (status?.phase) {
+    null => '현재 좌석 확인 중',
+    KeepPhase.troubled => '다시 시도 중',
+    KeepPhase.acquiring => status!.lost == 0 ? '빈자리 찾는 중' : '다시 예약하는 중',
+    KeepPhase.holding => '${status!.held?.seatCode}번 좌석 · ${status.held?.returnable == true ? '이용 중' : '확정 전'}',
+  };
+
+  String _keepSummary() => _keeping ? '동작 중 · ${_keepStateText(_keepStatus.value)}' : '좌석이 풀리면 자동으로 다시 예약';
 
   /// "살아 있음" 기록을 남기는 간격과, 알림 문구를 고치는 최소 간격. 조회는 1~2초마다 오지만 이 정도면 충분하다.
   static const _beatEvery = Duration(seconds: 60);
@@ -2239,12 +2253,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             Tooltip(message: '내 좌석 열기', child: TextButton(onPressed: _openMySeat, child: const Text('내 자리'))),
             Tooltip(message: '좌석 유지 열기', child: TextButton(
               onPressed: _openKeepSeat,
-              child: Text(_keeping ? '유지 관리' : '유지 설정'),
+              child: Text(_keeping ? '유지 상태' : '좌석 유지하기'),
             )),
             const SizedBox(width: 8),
           ] else ...[
             IconButton(tooltip: '내 좌석 열기', onPressed: _openMySeat, icon: const Icon(Icons.event_seat_outlined)),
-            IconButton(tooltip: '좌석 유지 열기', onPressed: _openKeepSeat, icon: const Icon(Icons.push_pin_outlined)),
+            Tooltip(message: '좌석 유지 열기', child: TextButton(
+              onPressed: _openKeepSeat,
+              child: Text(_keeping ? '유지 상태' : '좌석 유지하기', textScaler: const TextScaler.linear(1.0)),
+            )),
           ],
         ],
       ),
@@ -2276,7 +2293,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 if (_running) _runningBanner(),
                 if (wide)
                   Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Expanded(flex: 4, child: Column(children: [_loginStep(), _roomStep(), _startStep()])),
+                    Expanded(flex: 4, child: Column(children: [_loginStep(), _roomStep(), if (!_keeping) _startStep()])),
                     const SizedBox(width: 16),
                     Expanded(flex: 6, child: _seatStep()),
                   ])
@@ -2284,7 +2301,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   _loginStep(),
                   _roomStep(),
                   _seatStep(),
-                  if (!pin) _startStep() else if (_phase == _Phase.running) _huntControls(),
+                  if (!_keeping && !pin) _startStep() else if (_phase == _Phase.running) _huntControls(),
                 ],
               ],
             ),

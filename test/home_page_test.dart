@@ -1796,23 +1796,23 @@ void main() {
     expect(find.text('숭실스퀘어ON(2F) · 5번'), findsOneWidget); // 이어서 읽어 왔다
   });
 
-  testWidgets('내 좌석: 켜 두었지만 시작하지 않았으면 그렇게 말하고, 지금 시작을 누르면 지켜보기 시작한다', (tester) async {
+  testWidgets('내 좌석: 켜 두었지만 시작하지 않았으면 그렇게 말하고, 자동 연장만 시작을 누르면 지켜보기 시작한다', (tester) async {
     SharedPreferences.setMockInitialValues({}); // 자동 연장 켜짐
     final api = FakeLibrary(held: [mine(remaining: 100)]);
     final rig = Rig(api: api);
     await _pumpApp(tester, rig);
     await _login(tester);
     await _openMySeat(tester);
-    expect(find.text('켜져 있지만 아직 동작하지 않아요'), findsOneWidget);
+    expect(find.text('자동 연장 대기 중'), findsOneWidget);
     expect(rig.bg.starts, 0);
 
-    await tester.tap(find.text('지금 시작'));
+    await tester.tap(find.text('자동 연장만 시작'));
     await _settle(tester, ms: 400);
     expect(rig.bg.starts, 1);
     expect(find.text('동작 중'), findsOneWidget);
     expect(find.textContaining('연장은 '.keepWords), findsWidgets); // 언제부터 연장하는지 (메인 배너에도 같은 글이 있다)
     expect(find.textContaining('쯤 시작해요'.keepWords), findsWidgets);
-    expect(find.text('지금 시작'), findsNothing);
+    expect(find.text('자동 연장만 시작'), findsNothing);
 
     await tester.tap(find.byType(Switch)); // 끈다 -> 실행이 끝난다
     await _settle(tester, ms: 400);
@@ -1882,7 +1882,7 @@ void main() {
     await _settle(tester, ms: 300);
     expect(rig.bg.starts, 0);
     expect(find.textContaining('지금 갖고 있는 좌석이 없어요'), findsWidgets);
-    expect(find.text('켜져 있지만 아직 동작하지 않아요'), findsOneWidget);
+    expect(find.text('자동 연장 대기 중'), findsOneWidget);
   });
 
   testWidgets('멈춰 있을 때 켰는데 로그인 전이면 켜 두기만 하고 안내한다', (tester) async {
@@ -2519,7 +2519,7 @@ void main() {
     api.held.clear();
     await _settle(tester);
     expect(api.reservedIds, [105]);
-    expect(find.text('연장 시점을 확인하고 있어요'), findsOneWidget);
+    expect(find.textContaining('연장을 시도해요.'.keepWords), findsOneWidget);
     expect(api.calls.where((c) => c.startsWith('cancel') || c.startsWith('return')), isEmpty);
     await tester.tap(find.text('좌석 유지 중지'));
     await _settle(tester, ms: 400);
@@ -2530,10 +2530,10 @@ void main() {
     await _pumpApp(tester, rig);
     await _openMenu(tester);
     expect(find.text('좌석 유지'), findsOneWidget);
-    expect(find.text('꺼짐'), findsOneWidget);
+    expect(find.text('좌석이 풀리면 자동으로 다시 예약'), findsOneWidget);
     await tester.tap(find.text('좌석 유지'));
     await _settleAnim(tester);
-    expect(find.text('로그인하면 좌석 유지를 쓸 수 있어요.'), findsOneWidget);
+    expect(find.text('로그인하면 좌석 유지를 쓸 수 있어요.'.keepWords), findsOneWidget);
     expect(find.text('좌석 유지 시작'), findsNothing);
   });
 
@@ -2549,9 +2549,9 @@ void main() {
     expect(find.text('자동 연장'), findsOneWidget);
     expect(buttonEnabled(tester, '좌석 유지 시작'), isFalse);
 
-    await tester.tap(find.text('숭실스퀘어ON(2F)')); // 열람실
+    await tester.tap(find.text('열람실에서 직접 선택'));
     await _settleAnim(tester);
-    await tester.tap(find.text('좌석 고르기'));
+    await tester.tap(find.text('숭실스퀘어ON(2F)'));
     await _settleAnim(tester);
     await tester.tap(find.text('5').first);
     await tester.pump();
@@ -2559,9 +2559,11 @@ void main() {
     await _settleAnim(tester);
     expect(find.text('1순위 5번'), findsOneWidget);
 
-    await tester.tap(find.text('2시간 뒤')); // 끝나는 시간
+    await tester.tap(find.text('종료 시간'));
     await _settleAnim(tester);
-    expect(find.textContaining('에 끝나요.'), findsOneWidget);
+    await tester.tap(find.text('2시간 뒤'));
+    await _settleAnim(tester);
+    expect(find.text('2시간 뒤'), findsOneWidget);
     expect(buttonEnabled(tester, '좌석 유지 시작'), isTrue);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getInt('keep_room'), 53); // 설정은 저장된다
@@ -2588,7 +2590,7 @@ void main() {
     expect(find.text('좌석 유지 중'), findsOneWidget);
     await tester.tap(find.text('자동 연장'));
     await _settle(tester, ms: 200);
-    expect(find.text('연장 시점을 확인하고 있어요'), findsOneWidget);
+    expect(find.textContaining('연장을 시도해요.'.keepWords), findsOneWidget);
     expect(rig.bg.starts, 1);
 
     await tester.tap(find.text('좌석 유지 중지'));
@@ -2613,13 +2615,12 @@ void main() {
 
     expect(find.text('좌석 유지 중'), findsOneWidget); // 메인 화면의 안내 카드
     expect(find.textContaining('5번 좌석 · 이용 중'), findsOneWidget);
-    await tester.tap(find.text('자동 연장만 시작')); // 눌러도 시작되지 않는다 (이 시험은 자동 연장이 켜진 기본값이다)
-    await _settle(tester, ms: 100);
+    expect(find.text('자동 연장만 시작'), findsNothing);
+    expect(find.text('유지 상태'), findsOneWidget);
     expect(rig.bg.starts, 1);
-    expect(find.text('좌석 유지가 도는 중이에요. 메뉴의 좌석 유지에서 먼저 중지해 주세요.'), findsNothing); // 버튼이 막혀 있어 안내 없이 무시된다
     await tester.tap(find.byTooltip('메뉴'));
     await _settle(tester, ms: 400);
-    expect(find.text('동작 중 · 5번 좌석'), findsOneWidget);
+    expect(find.text('동작 중 · 5번 좌석 · 이용 중'), findsOneWidget);
     await tester.tap(find.text('좌석 유지'));
     await _settle(tester, ms: 600);
     await tester.tap(find.text('좌석 유지 중지'));
@@ -2683,7 +2684,7 @@ void main() {
     await tester.tap(find.text('좌석 유지 시작'));
     await _settle(tester, ms: 500);
     expect(find.text('좌석 유지 중지'), findsOneWidget);
-    expect(find.text('연장 시점을 확인하고 있어요'), findsOneWidget);
+    expect(find.textContaining('연장을 시도해요.'.keepWords), findsOneWidget);
     expect(api.calls.where((c) => !c.startsWith('arrival:')), ['renew:900']);
     await tester.tap(find.text('좌석 유지 중지'));
     await _settle(tester, ms: 400);
@@ -2715,13 +2716,14 @@ void main() {
     await _login(tester);
     await openKeepSeat(tester);
     expect(find.text('1순위 5번'), findsOneWidget);
-    expect(find.text('좌석 바꾸기'), findsOneWidget); // 옆에 "내 좌석 선택"이 나란히 있다
+    expect(find.text('예약 후보 편집'), findsOneWidget); // 옆에 "내 좌석 선택"이 나란히 있다
     expect(find.text('내 좌석 선택'), findsOneWidget);
 
     await tester.tap(find.text('내 좌석 선택'));
     await _settleAnim(tester);
-    expect(find.text('1순위 7번 · 2순위 5번'), findsOneWidget);
-    expect(find.textContaining('7번 좌석을 1순위로 골랐어요'.keepWords), findsOneWidget);
+    expect(find.text('1순위 7번'), findsOneWidget);
+    expect(find.text('2순위 5번'), findsOneWidget);
+    expect(find.text('숭실스퀘어ON(2F)'), findsOneWidget);
     expect((await SharedPreferences.getInstance()).getStringList('keep_sel_53'), ['7', '5']); // 저장된다
     expect(api.calls, isEmpty); // 읽기만 했다
   });
@@ -2732,10 +2734,12 @@ void main() {
     await _pumpApp(tester, rig);
     await _login(tester);
     await openKeepSeat(tester);
-    expect(find.text('1순위 5번 · 2순위 7번'), findsOneWidget);
+    expect(find.text('1순위 5번'), findsOneWidget);
+    expect(find.text('2순위 7번'), findsOneWidget);
     await tester.tap(find.text('내 좌석 선택'));
     await _settleAnim(tester);
-    expect(find.text('1순위 7번 · 2순위 5번'), findsOneWidget);
+    expect(find.text('1순위 7번'), findsOneWidget);
+    expect(find.text('2순위 5번'), findsOneWidget);
   });
 
   testWidgets('좌석 유지: 열람실을 아직 안 골랐어도 "내 좌석 선택"으로 내 좌석의 열람실과 좌석을 한 번에 고른다', (tester) async {
@@ -2751,7 +2755,7 @@ void main() {
     await tester.tap(find.text('내 좌석 선택'));
     await _settleAnim(tester);
     expect(find.text('1순위 7번'), findsOneWidget);
-    expect(find.textContaining('숭실스퀘어ON(2F)으로 바꾸고 7번 좌석을 골랐어요'.keepWords), findsOneWidget);
+    expect(find.text('숭실스퀘어ON(2F)'), findsOneWidget);
     expect(buttonEnabled(tester, '좌석 유지 시작'), isTrue);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getInt('keep_room'), 53);
